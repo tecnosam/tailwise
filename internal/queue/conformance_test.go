@@ -102,9 +102,9 @@ func TestConformanceDepthCountsWaitingTraces(t *testing.T) {
 	conformance(t, nil, func(t *testing.T, b queue.AbstractBroker, _ *queuetest.Faults) {
 		publish(t, b, queuetest.Sample("t1"))
 		publish(t, b, queuetest.Sample("t2"))
-		if n := depth(t, b); n != 2 {
-			t.Errorf("Depth = %d, want 2", n)
-		}
+		// The stream confirms a publish before the consumer's pending count
+		// includes it, so the depth catches up a moment later.
+		queuetest.Eventually(t, "depth 2", func() bool { return depth(t, b) == 2 })
 	})
 }
 

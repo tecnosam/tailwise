@@ -108,9 +108,18 @@ func newOTLPPipelineOn(t *testing.T, kev *fakeKev, q queue.AbstractBroker) *otlp
 		defer lis.Close()
 		return lis.Addr().String()
 	}
-	grpcAddr, httpAddr := free(), free()
 	receiver := otlp.NewReceiver(otlp.ReceiverConfig{Sink: q})
-	if err := receiver.Start(grpcAddr, httpAddr); err != nil {
+	// A port found free can be taken by another process before Start binds
+	// it, so try fresh ones.
+	var grpcAddr, httpAddr string
+	var err error
+	for range 5 {
+		grpcAddr, httpAddr = free(), free()
+		if err = receiver.Start(grpcAddr, httpAddr); err == nil {
+			break
+		}
+	}
+	if err != nil {
 		t.Fatal(err)
 	}
 	assemblers := q.StartAssemblers(2, otlp.Assemble)

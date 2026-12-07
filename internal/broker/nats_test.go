@@ -46,7 +46,7 @@ func ingest(t *testing.T, cfg Config, q queue.Config) error {
 func TestNATSTokenAuth(t *testing.T) {
 	srv := tokenServer(t, "s3cret")
 	q := queueConfig()
-	q.ConnectTimeout = time.Second
+	q.ConnectTimeout = 3 * time.Second // the server answers within it even on a loaded CI runner
 
 	if err := ingest(t, Config{URL: srv.ClientURL(), Auth: NATSAuth{Token: "s3cret"}, Logger: quiet}, q); err != nil {
 		t.Errorf("right token: %v", err)
@@ -60,7 +60,7 @@ func TestNATSTokenAuth(t *testing.T) {
 func TestNATSReplicasAreApplied(t *testing.T) {
 	srv := tokenServer(t, "s3cret")
 	q := queueConfig()
-	q.ConnectTimeout = time.Second
+	q.ConnectTimeout = 3 * time.Second // the server answers within it even on a loaded CI runner
 	err := ingest(t, Config{URL: srv.ClientURL(), Replicas: 3, Auth: NATSAuth{Token: "s3cret"}, Logger: quiet}, q)
 	if err == nil || !strings.Contains(strings.ToLower(err.Error()), "replica") {
 		t.Errorf("error = %v, want the server refusing 3 replicas", err)

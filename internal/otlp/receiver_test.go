@@ -307,9 +307,17 @@ func startReceiver(t *testing.T, sink Sink) (grpcAddr, httpAddr string) {
 		defer lis.Close()
 		return lis.Addr().String()
 	}
-	grpcAddr, httpAddr = free(), free()
 	r := NewReceiver(ReceiverConfig{Sink: sink})
-	if err := r.Start(grpcAddr, httpAddr); err != nil {
+	// A port found free can be taken by another process before Start binds
+	// it, so try fresh ones.
+	var err error
+	for range 5 {
+		grpcAddr, httpAddr = free(), free()
+		if err = r.Start(grpcAddr, httpAddr); err == nil {
+			break
+		}
+	}
+	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	t.Cleanup(func() {

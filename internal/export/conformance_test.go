@@ -13,6 +13,7 @@ import (
 
 	"github.com/tecnosam/tailwise/internal/fault"
 	"github.com/tecnosam/tailwise/internal/pipeline"
+	"github.com/tecnosam/tailwise/internal/queue/queuetest"
 	"github.com/tecnosam/tailwise/internal/retry"
 )
 
@@ -140,9 +141,8 @@ func TestQueueConformanceBoundAndDepthCountInFlight(t *testing.T) {
 			if err := enqueue(t, q, "t3"); fault.KindOf(err) != fault.KindFull {
 				t.Errorf("third enqueue = %v, want a full fault", err)
 			}
-			if n := queueDepth(t, q); n != 2 {
-				t.Errorf("Depth = %d, want 2 (one sending, one waiting)", n)
-			}
+			// The consumer's pending count can lag the publish a moment.
+			queuetest.Eventually(t, "depth 2 (one sending, one waiting)", func() bool { return queueDepth(t, q) == 2 })
 		})
 }
 
