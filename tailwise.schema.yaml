@@ -439,6 +439,38 @@ properties:
           Share of the remaining traces kept at random: those scored below
           the threshold, and those Kev could not score at all. It gives an
           unbiased sample for checking the model. 0 turns it off.
+      alert:
+        type: object
+        description: >-
+          Which kept traces are worth alerting an engineer about, not only
+          queueing for review. Keeping errs towards review; an alert needs
+          stronger evidence. A kept trace alerts when any criterion that is on
+          holds. A random-floor sample or a fallback never alerts.
+        default: {agree: 2, agree_threshold: 0.8, severity: 0, keep_rules: true}
+        additionalProperties: false
+        properties:
+          agree:
+            type: integer
+            minimum: 0
+            default: 2
+            description: >-
+              Alert when at least this many of the model's yes/no answers reach
+              agree_threshold: several checks sure of a problem at once. 0
+              turns it off.
+          agree_threshold:
+            $ref: '#/$defs/unit'
+            default: 0.8
+            description: The answer each agreeing check must reach.
+          severity:
+            $ref: '#/$defs/unit'
+            default: 0
+            description: >-
+              Alert when the trace's severity reaches this. 0 turns it off; in
+              the benchmark it added noise.
+          keep_rules:
+            type: boolean
+            default: true
+            description: Alert on every trace a keep rule kept.
 
   observability:
     type: object

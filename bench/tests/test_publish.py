@@ -29,3 +29,19 @@ def test_publish(tmp_path: Path) -> None:
     assert r["reviews_per_failure"] == 2.5 and r["random_reviews_for_same"] == 2000
     assert abs(r["jev_usd"] - 2) < 1e-9 and abs(r["jev_usd_per_extra_failure"] - 2 / 150) < 1e-9
     assert r["vs_baseline"]["against"] == "jev_alone" and not r["rough"]
+    assert r["alerting"] is None and data["schema"] == 2  # analysed before alerting was measured
+
+
+def test_publish_alerting(tmp_path: Path) -> None:
+    s = summary("builtin")
+    point = {"precision": 0.2, "precision_ci95": [0.1, 0.3], "recall": 0.5, "alerts_per_1k": 125,
+             "real_per_1k": 25, "noise_per_1k": 100, "noise_per_real": 4.0}
+    s["datasets"]["tau"]["default"]["at_threshold"] = {"resampled": {"0.05": point}}
+    s["datasets"]["tau"]["default"]["alerts"] = {"recall_at_precision": {"0.05": {"0.8": {
+        "reachable": 0.4, "when_reached": {"recall": 0.1, "alerts_per_1k": 6.0}}}}}
+    run = tmp_path / "run"
+    run.mkdir()
+    (run / "summary.json").write_text(json.dumps(s))
+    a = publish.build([run])["results"][0]["alerting"]
+    assert a["failure_rate"] == 0.05 and a["real_per_1k"] == 25 and a["noise_per_real"] == 4.0
+    assert a["at_precision_80"] == {"reachable": 0.4, "recall": 0.1, "alerts_per_1k": 6.0}

@@ -239,6 +239,10 @@ together. [architecture.md](architecture/architecture.md) explains how a file is
 | `agents.models` | none | Agent name to its own model: `scorer` keys, with `endpoint` and `model` required; nothing comes from `scorer` |
 | `policy.keep_threshold` | `0.5` | Keep when `p_keep` reaches this |
 | `policy.random_floor` | `0.02` | Share of below-threshold traces kept at random |
+| `policy.alert.agree` | `2` | A kept trace alerts when at least this many yes/no answers reach `agree_threshold`; `0` turns it off. See [Alerts](#alerts-the-kept-traces-worth-an-engineers-attention) |
+| `policy.alert.agree_threshold` | `0.8` | The answer each agreeing check must reach |
+| `policy.alert.severity` | `0` (off) | A kept trace alerts when its severity reaches this |
+| `policy.alert.keep_rules` | `true` | A trace a keep rule kept alerts |
 | `observability.error_sinks` | `[{kind: stdout}]` | Where the engine's own errors are written as structured log records: `stdout` and `file` (with a `path`) as JSON lines, `otlp` (with an `endpoint`, `headers`, `headers_env`) as OpenTelemetry logs |
 | `observability.metrics.endpoint` | empty (off) | OTLP/HTTP metrics URL for the engine's own metrics. See [Metrics](#metrics) |
 | `observability.metrics.headers`, `headers_env` | none | Headers for the metrics endpoint, as for an exporter |
@@ -389,6 +393,47 @@ them its own threshold:
 
 Without a `decision` block, the decision question decides alone, against
 `policy.keep_threshold`.
+
+### Alerts: the kept traces worth an engineer's attention
+
+Keeping a trace queues it for review, and keeping leans towards catching
+failures. An engineer who is paged needs something else: alerts that are
+nearly always real. Otherwise they turn the alerts off. So Tailwise marks a
+smaller set of kept traces as **alerts** (`alert: true`, `eval.alert`), and
+the rest stay in the review queue, ranked by severity.
+
+A kept trace alerts when any criterion that is on holds (`policy.alert`):
+
+- **Agreement** (on by default): at least `agree` (2) of the model's yes/no
+  answers reach `agree_threshold` (0.8). This counts every answer, not only
+  the deciding questions, so several independent checks must be sure of a
+  problem at once.
+- **Severity** (off by default): severity reaches `severity`.
+- **Keep rules** (on by default): a heuristic keep rule fired.
+
+A random-floor sample or a fallback never alerts. `alert_by` (`eval.alert_by`)
+says which criterion fired.
+
+The defaults come from the [benchmark](bench/README.md#metrics), at a
+production failure rate of 5%. The numbers below are false alerts per real
+failure:
+
+| Dataset | Kept (review queue) | Alerts | Failures alerted on |
+| --- | --- | --- | --- |
+| SWE-agent | 7.2 | 0.6 | 27% |
+| SWE-agent, held-out runs | 10.1 | 0.5 | 28% |
+| SWE-agent, with heuristic rules | 7.3 | 1.8 | 49% |
+| τ-bench with the action checks, trace-detectable runs | 10.7 | 3.4 | 20% |
+
+Alerts trade recall for precision: they catch a quarter to a half of the
+failures that keeping catches, and the review queue still holds the rest.
+SWE-agent has few successful runs, so its intervals are wide. A severity
+threshold added noise without adding failures, which is why that criterion
+is off. On τ-bench, alerts are still mostly noise.
+
+Tune the alert criteria to your agent: raise `agree_threshold` or `agree`
+for fewer, surer alerts. Route on `eval.alert` in your back end, and keep
+reviewing the rest by severity.
 
 ### Checking an agent's actions
 
@@ -755,6 +800,7 @@ slow back end never holds up the response.
   "trace_id": "wrong-river-001",
   "agent": "",
   "decision": "keep",
+  "alert": false,
   "p_keep": 0.98,
   "rule": "above_threshold",
   "reason": "The final answer contradicts the evidence the agent gathered.",
@@ -772,6 +818,8 @@ slow back end never holds up the response.
 | Field | Values |
 | --- | --- |
 | `decision` | `keep` or `drop` |
+| `alert` | `true` when a kept trace has enough evidence to alert an engineer, not only to review; always `false` on a drop (see [Alerts](#alerts-the-kept-traces-worth-an-engineers-attention)) |
+| `alert_by` | Which alert criterion fired: `agreement`, `severity` or `keep_rule`; omitted when the trace did not alert |
 | `p_keep` | The highest answer among the questions that decide (the decision question alone without a `decision` block); `null` on fallback and when a keep rule decided |
 | `rule` | Which part of the policy decided: `above_threshold`, `random_floor`, `below_threshold`, `fallback` or `keep_rule` (see [Heuristic rules](#heuristic-rules)) |
 | `reason` | Why the model thinks the final answer is wrong, or that it is right, in plain English (see [Reasons](#reasons)) |
@@ -837,8 +885,11 @@ so it does not take the engine out of a load balancer; watch
    - A question reached its threshold: keep, rule `above_threshold`.
    - Otherwise keep with probability `random_floor`, rule `random_floor`.
    - Otherwise drop, rule `below_threshold`.
+
+   A trace kept above the threshold or by a keep rule is then checked for an
+   [alert](#alerts-the-kept-traces-worth-an-engineers-attention).
 6. **Export.** Kept traces are queued to every exporter. Each decision produces one JSON log
-   line with `trace_id`, `agent`, `decision`, `rule`, `reason`, `cause`, `p_keep`, `severity`, `model`, `latency_ms`,
+   line with `trace_id`, `agent`, `decision`, `rule`, `alert` (and `alert_by` when true), `reason`, `cause`, `p_keep`, `severity`, `model`, `latency_ms`,
    `answers`, every yes/no answer by question, `flags`, the deciding
    questions that reached their threshold, `rules`, the heuristic rules
    that fired, as in
@@ -1111,6 +1162,8 @@ Root span attributes:
 | `eval.agent` | string | both | The trace's agent; empty if it named none |
 | `eval.decision` | string | both | `keep` (dropped traces are not exported) |
 | `eval.rule` | string | both | Which part of the policy kept it: `above_threshold`, `random_floor`, `fallback` (the model could not score it), or `keep_rule` (a heuristic rule) |
+| `eval.alert` | bool | both | `true` when the trace is worth alerting an engineer about, `false` when it is for the review queue only. Route alerts on it |
+| `eval.alert_by` | string | both | Which alert criterion fired: `agreement`, `severity` or `keep_rule`; omitted when `eval.alert` is false |
 | `eval.reason` | string | both | Why the model thinks the final answer is wrong, in plain English |
 | `eval.cause` | string | both | The model's short name for the reason, e.g. `contradicts_evidence`; omitted when it gave none |
 | `eval.model` | string | both | The scorer model that decided |
@@ -1166,7 +1219,7 @@ observability:
 | `rpc.server.call.duration` | histogram (s) | `tailwise.server`, `rpc.system`, `rpc.method`, `rpc.grpc.status_code` | OTLP/gRPC calls |
 | `tailwise.scorer.duration` | histogram (s) | `tailwise.agent`, `tailwise.model` | Model calls, retries included |
 | `tailwise.export.duration` | histogram (s) | `tailwise.exporter` | Sends to a trace back end |
-| `tailwise.decisions` | counter | `tailwise.agent`, `tailwise.model`, `tailwise.decision`, `tailwise.rule`, `tailwise.cause` | Decided traces, so also what kinds of failure the model finds |
+| `tailwise.decisions` | counter | `tailwise.agent`, `tailwise.model`, `tailwise.decision`, `tailwise.rule`, `tailwise.alert`, `tailwise.cause` | Decided traces, so also what kinds of failure the model finds, and how many alert |
 | `tailwise.errors` | counter | `tailwise.component`, `error.type` | Errors reported to the error sinks |
 | `tailwise.queue.depth` | gauge | `tailwise.queue` (`traces`, `export:<exporter>`) | Traces waiting: to be scored, or to be sent to a back end. On a shared NATS every pod reports the shared count; on embedded NATS, its own |
 

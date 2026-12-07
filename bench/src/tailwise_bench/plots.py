@@ -163,3 +163,31 @@ def cost(datasets: dict[str, Any], out: Path) -> Path | None:
     ax.set(title="Cost by dataset", xlabel="US dollars (Jev input tokens)", xlim=(0, top * 2.2))
     ax.grid(axis="y", visible=False)
     return _save(fig, out / "cost_by_dataset.png")
+
+
+def alert_tradeoff(datasets: dict[str, Any], out: Path, rate: float) -> Path | None:
+    """Alerting on severity at each threshold: real failures against false
+    alerts per 1,000 traces at a production failure rate, with Tailwise's
+    shipped decisions and random alerting for reference."""
+    key = str(rate)
+    have = {ds: s for ds, s in datasets.items() if key in s["default"].get("alerts", {}).get("operating_points", {})}
+    if not have:
+        return None
+    fig, axes = _panels(len(have))
+    for ax, (ds, s) in zip(axes, have.items(), strict=True):
+        pts = s["default"]["alerts"]["operating_points"][key]
+        xs, ys = [p["noise_per_1k"] for p in pts], [p["real_per_1k"] for p in pts]
+        top = max(xs) if xs else 1.0
+        ax.plot([0, top], [0, top * rate / (1 - rate)], color=BASELINE, linestyle="--", label="Random alerting")
+        ax.plot(xs, ys, color=SERIES[0], marker="o", label="Severity ≥ threshold")
+        for p in pts[::2]:
+            ax.annotate(f"{p['threshold']:.2f}", (p["noise_per_1k"], p["real_per_1k"]), fontsize=7, color=INK_2,
+                        xytext=(3, 3), textcoords="offset points")
+        shipped = s["default"]["at_threshold"].get("resampled", {}).get(key)
+        if shipped:
+            ax.plot([shipped["noise_per_1k"]], [shipped["real_per_1k"]], color=SERIES[1], marker="D", linestyle="",
+                    label="As shipped (kept)")
+        ax.set(title=f"{name(ds)}: real against false alerts", xlabel=f"False alerts per 1,000 traces ({rate:.0%} failing)",
+               ylabel="Real failures alerted per 1,000", xlim=(0, None), ylim=(0, None))
+    axes[0].legend(loc="upper left")
+    return _save(fig, out / "alert_tradeoff.png")

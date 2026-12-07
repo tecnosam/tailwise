@@ -77,6 +77,13 @@ agents:
 policy:
   keep_threshold: 0.5
   random_floor: 0.02
+  # Which kept traces alert an engineer (eval.alert), rather than only
+  # joining the review queue: any criterion that is on.
+  alert:
+    agree: 2               # this many yes/no answers at agree_threshold or more; 0 off
+    agree_threshold: 0.8
+    severity: 0            # severity at least this; 0 off
+    keep_rules: true       # a heuristic keep rule fired
 
 # Where the engine's own errors are written, as structured log records:
 # JSON lines on stdout or in a file, or OTLP logs to an OpenTelemetry collector.

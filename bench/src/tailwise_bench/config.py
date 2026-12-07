@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from functools import cache
 from pathlib import Path
 from typing import Any
@@ -31,6 +31,12 @@ class Tailwise:
     # A folder of <dataset>.yaml heuristic rule files; "" runs none. Not part
     # of the score cache: rules do not change what Jev is asked.
     rules: str = ""
+    # Tailwise's policy.alert. Not part of the score cache either: the alert
+    # is recomputed from the recorded answers (analyze.alert).
+    alert_agree: int = 2
+    alert_agree_threshold: float = 0.8
+    alert_severity: float = 0.0
+    alert_keep_rules: bool = True
 
 
 @dataclass(frozen=True)
@@ -74,6 +80,10 @@ class Config:
     budgets: tuple[float, ...] = (0.01, 0.05, 0.10, 0.20, 0.30, 0.50)
     review_budget: float = 0.05
     reference_failure_rates: tuple[float, ...] = (0.02, 0.05, 0.10, 0.20)
+    # Alerting: severity thresholds to sweep, and the precision floors to
+    # find the most recall under.
+    alert_thresholds: tuple[float, ...] = tuple(round(0.3 + 0.05 * i, 2) for i in range(14))
+    precision_floors: tuple[float, ...] = (0.5, 0.7, 0.8, 0.9)
     tailwise: Tailwise = Tailwise()
     cost: Cost = Cost()
     client: Client = Client()
@@ -153,8 +163,8 @@ def _state_code_hash(repo: Path) -> str:
 
 def load(path: Path) -> Config:
     raw = yaml.safe_load(path.read_text()) or {}
-    known = {"seed", "random_seeds", "budgets", "review_budget", "reference_failure_rates", "tailwise", "cost", "client",
-             "datasets", "cache_dir", "results_dir"}
+    known = {"seed", "random_seeds", "budgets", "review_budget", "reference_failure_rates", "alert_thresholds",
+             "precision_floors", "tailwise", "cost", "client", "datasets", "cache_dir", "results_dir"}
     if unknown := set(raw) - known:
         raise ValueError(f"{path}: unknown keys {sorted(unknown)}")
     defaults = Datasets()
@@ -166,6 +176,8 @@ def load(path: Path) -> Config:
         budgets=tuple(float(b) for b in raw.get("budgets", Config.budgets)),
         review_budget=float(raw.get("review_budget", Config.review_budget)),
         reference_failure_rates=tuple(float(r) for r in raw.get("reference_failure_rates", Config.reference_failure_rates)),
+        alert_thresholds=tuple(float(t) for t in raw.get("alert_thresholds", Config.alert_thresholds)),
+        precision_floors=tuple(float(f) for f in raw.get("precision_floors", Config.precision_floors)),
         tailwise=Tailwise(**raw.get("tailwise", {})),
         cost=Cost(**raw.get("cost", {})),
         client=Client(**raw.get("client", {})),
@@ -173,6 +185,24 @@ def load(path: Path) -> Config:
         cache_dir=str(raw.get("cache_dir", ".cache")),
         results_dir=str(raw.get("results_dir", "results")),
     )
-    if not all(0 < b <= 1 for b in (*cfg.budgets, cfg.review_budget, *cfg.reference_failure_rates)):
-        raise ValueError("budgets, review_budget and reference_failure_rates must be shares in (0, 1]")
+    if not all(0 < b <= 1 for b in (*cfg.budgets, cfg.review_budget, *cfg.reference_failure_rates,
+                                     *cfg.precision_floors)):
+        raise ValueError("budgets, review_budget, reference_failure_rates and precision_floors must be shares in (0, 1]")
     return cfg
+
+
+def from_dict(d: dict[str, Any], base: Config) -> Config:
+    """The config a results folder recorded (summary.json's meta.config), for
+    re-analysing it; a setting it predates keeps base's value."""
+    def pick(cls: Any, raw: dict[str, Any]) -> dict[str, Any]:
+        return {k: v for k, v in raw.items() if k in cls.__dataclass_fields__}
+
+    top = {k: v for k, v in pick(Config, d).items() if k not in ("path", "tailwise", "cost", "client", "datasets")}
+    for k in ("budgets", "reference_failure_rates", "alert_thresholds", "precision_floors"):
+        if k in top:
+            top[k] = tuple(float(x) for x in top[k])
+    return replace(base, **top,
+                   tailwise=replace(base.tailwise, **pick(Tailwise, d.get("tailwise", {}))),
+                   cost=replace(base.cost, **pick(Cost, d.get("cost", {}))),
+                   client=replace(base.client, **pick(Client, d.get("client", {}))),
+                   datasets=replace(base.datasets, **pick(Datasets, d.get("datasets", {}))))

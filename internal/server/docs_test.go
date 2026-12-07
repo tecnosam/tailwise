@@ -93,7 +93,9 @@ func TestOpenAPICoversRoutes(t *testing.T) {
 // optional ones included.
 func TestOpenAPIDecisionMatchesResult(t *testing.T) {
 	everything := &fakeScorer{score: func(context.Context, trace.State) (pipeline.Score, error) {
-		answers := map[string]pipeline.Probability{"answer_wrong": 0.9}
+		// Two answers at 0.8 or more, so the trace alerts and the response
+		// carries alert_by.
+		answers := map[string]pipeline.Probability{"answer_wrong": 0.9, "unsupported_answer": 0.85}
 		return pipeline.Score{P: 0.9, Model: "m", Cause: "incomplete", Explanation: "The final answer leaves out part of what the question asked.",
 			Answers: answers, Deciding: answers, InputTokens: 410}, nil
 	}}

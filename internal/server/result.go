@@ -6,9 +6,13 @@ import "github.com/tecnosam/tailwise/internal/pipeline"
 // gave no answer (fallback, or a keep rule decided); severity is null on
 // fallback.
 type Result struct {
-	TraceID   string   `json:"trace_id"`
-	Agent     string   `json:"agent"`
-	Decision  string   `json:"decision"`
+	TraceID  string `json:"trace_id"`
+	Agent    string `json:"agent"`
+	Decision string `json:"decision"`
+	// Alert marks a kept trace with enough evidence to alert an engineer
+	// about; AlertBy is the criterion: agreement, severity or keep_rule.
+	Alert     bool     `json:"alert"`
+	AlertBy   string   `json:"alert_by,omitempty"`
 	PKeep     *float64 `json:"p_keep"`
 	Rule      string   `json:"rule"`
 	Reason    string   `json:"reason"`
@@ -47,6 +51,8 @@ func resultOf(out pipeline.Outcome) Result {
 		TraceID:     rec.Trace.TraceID,
 		Agent:       string(rec.Trace.Agent),
 		Decision:    d.Label(),
+		Alert:       d.Alert,
+		AlertBy:     string(d.AlertBy),
 		Rule:        string(d.Rule),
 		Reason:      d.Reason,
 		Cause:       d.Cause,

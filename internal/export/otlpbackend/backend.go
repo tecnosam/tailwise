@@ -100,9 +100,13 @@ func evalAttrs(rec pipeline.Record) []*commonpb.KeyValue {
 		otlp.StringAttr("eval.agent", string(rec.Trace.Agent)),
 		otlp.StringAttr("eval.decision", decisionKeep),
 		otlp.StringAttr("eval.rule", string(d.Rule)),
+		otlp.BoolAttr("eval.alert", d.Alert),
 		otlp.StringAttr("eval.reason", d.Reason),
 		otlp.StringAttr("eval.model", string(rec.Model)),
 		otlp.FloatAttr("eval.latency_ms", pipeline.Milliseconds(rec.Latency)),
+	}
+	if d.Alert {
+		attrs = append(attrs, otlp.StringAttr("eval.alert_by", string(d.AlertBy)))
 	}
 	if d.Cause != "" {
 		attrs = append(attrs, otlp.StringAttr("eval.cause", d.Cause))

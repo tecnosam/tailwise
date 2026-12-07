@@ -80,7 +80,9 @@ func (e *Engine) decide(ctx context.Context, t trace.Trace, start time.Time, def
 	}
 	// A keep rule is certain, so the model is not asked.
 	if r, ok := firstKeep(verdicts); ok {
-		return keptByRule(t, model, r, verdicts), nil
+		rec := keptByRule(t, model, r, verdicts)
+		rec.Decision.Alert, rec.Decision.AlertBy = e.deps.Policy.Alert(rec.Decision, nil)
+		return rec, nil
 	}
 	state, trimmed := buildState(t, model)
 	score, err := e.score(ctx, t, state, model, deferSystemErrors)
@@ -178,6 +180,7 @@ func (e *Engine) scored(t trace.Trace, model Model, score Score, findings action
 	if d.Reason == "" {
 		d.Reason = probabilityReason(score.P)
 	}
+	d.Alert, d.AlertBy = e.deps.Policy.Alert(d, score.Answers)
 	return Record{Trace: t, Agent: model.Agent, Decision: d, Model: score.Model, Latency: score.Latency,
 		Answers: score.Answers, Flags: flags, InputTokens: score.InputTokens}
 }
@@ -219,11 +222,15 @@ func (e *Engine) logDecision(out Outcome) {
 		"agent", rec.Agent,
 		"decision", d.Label(),
 		"rule", d.Rule,
+		"alert", d.Alert,
 		"reason", d.Reason,
 		"model", rec.Model,
 		"latency_ms", Milliseconds(rec.Latency),
 		"duration_ms", Milliseconds(out.Duration),
 		"exported", out.Exported,
+	}
+	if d.Alert {
+		attrs = append(attrs, "alert_by", d.AlertBy)
 	}
 	if d.Cause != "" {
 		attrs = append(attrs, "cause", d.Cause)

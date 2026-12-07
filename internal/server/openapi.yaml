@@ -105,6 +105,8 @@ paths:
                   value:
                     trace_id: wrong-river-001
                     decision: keep
+                    alert: true
+                    alert_by: agreement
                     p_keep: 0.98
                     severity: 0.98
                     rule: above_threshold
@@ -118,6 +120,7 @@ paths:
                   value:
                     trace_id: 7f3a91c2e8
                     decision: drop
+                    alert: false
                     p_keep: 0.04
                     severity: 0.04
                     rule: below_threshold
@@ -131,6 +134,7 @@ paths:
                   value:
                     trace_id: wrong-river-001
                     decision: drop
+                    alert: false
                     p_keep: null
                     severity: null
                     rule: fallback
@@ -393,7 +397,7 @@ components:
           example: c68863b8105c8e95f34eba6666e18d91
     Decision:
       type: object
-      required: [trace_id, agent, decision, p_keep, severity, rule, reason, model, latency_ms, exported]
+      required: [trace_id, agent, decision, alert, p_keep, severity, rule, reason, model, latency_ms, exported]
       properties:
         trace_id:
           type: string
@@ -403,6 +407,21 @@ components:
         decision:
           type: string
           enum: [keep, drop]
+        alert:
+          type: boolean
+          description: >-
+            Whether this kept trace is worth alerting an engineer about, not
+            only queueing for review. Keeping errs towards review; an alert
+            needs stronger evidence (`policy.alert`): by default, at least two
+            of the model's answers at 0.8 or more, or a keep rule firing. A
+            random-floor sample or a fallback never alerts. Always false on a
+            drop.
+        alert_by:
+          type: string
+          enum: [agreement, severity, keep_rule]
+          description: >-
+            Which alert criterion fired; omitted when the trace did not
+            alert.
         p_keep:
           type: number
           format: double

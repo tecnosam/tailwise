@@ -87,11 +87,13 @@ classDiagram
             -cfg PolicyConfig
             -rand func() float64
             +Decide(pKeep) Decision
+            +Alert(Decision, answers) bool, AlertBy
             +Fallback() Decision
         }
         class PolicyConfig {
             +KeepThreshold Probability
             +RandomFloor Probability
+            +Alert AlertConfig
         }
         class Score {
             +P Probability
@@ -107,6 +109,8 @@ classDiagram
             +Rule Rule
             +Reason string
             +Cause string
+            +Alert bool
+            +AlertBy AlertBy
             +Label() string
         }
         class Record {

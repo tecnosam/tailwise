@@ -44,7 +44,8 @@ def make_plots(summary: dict[str, Any], curves: dict[str, Any], out: Path) -> li
     out.mkdir(parents=True, exist_ok=True)
     ds = summary["datasets"]
     made = [plots.budget(ds, out), plots.kept_precision(ds, out), *plots.roc_pr(curves, ds, out),
-            plots.reliability(ds, out), plots.flags(ds, out), plots.cost(ds, out)]
+            plots.reliability(ds, out), plots.flags(ds, out), plots.cost(ds, out),
+            plots.alert_tradeoff(ds, out, ALERT_FAILURE_RATE)]
     return [p for p in made if p is not None]
 
 
@@ -118,6 +119,134 @@ def review_section(summary: dict[str, Any], meta: dict[str, Any]) -> list[str]:
     lines += ["", f"† Fewer than {FEW_REVIEWED} runs reviewed per draw: a rough estimate.", ""]
     lines += gain_table([(lbl, s_) for lbl, s_, rule in groups if rule == "default"], rates)
     lines += rules_table(summary)
+    return lines
+
+
+# The production failure rate the alerting tables describe.
+ALERT_FAILURE_RATE = 0.05
+
+
+def _ci_pct(v: float | None, ci: list[float] | None) -> str:
+    return "n/a" if v is None else f"{v:.0%}" + (f" ({ci[0]:.0%}–{ci[1]:.0%})" if ci else "")
+
+
+def _per_1k(v: float | None) -> str:
+    return "n/a" if v is None else f"{v:.1f}" if v < 10 else f"{v:.0f}"
+
+
+# Fewer alerts than this per draw, on average, and an alerting row is marked rough.
+FEW_ALERTS = 10
+
+
+def _alert_row(label: str, p: dict[str, Any]) -> str:
+    ratio = p.get("noise_per_real")
+    label += "†" if p.get("alerts_per_draw", FEW_ALERTS) < FEW_ALERTS else ""
+    return (f"| {label} | {_per_1k(p['alerts_per_1k'])} | {_per_1k(p['real_per_1k'])} | {_per_1k(p['noise_per_1k'])} | "
+            f"{'n/a' if ratio is None else f'{ratio:.1f}'} | {_ci_pct(p.get('precision'), p.get('precision_ci95'))} | "
+            f"{_pct(p.get('recall'))} |")
+
+
+def alert_section(summary: dict[str, Any], meta: dict[str, Any]) -> list[str]:
+    """Alerting, as an engineer on call sees it: per 1,000 traces at a
+    production failure rate, how many alerts are real failures and how many
+    are noise; the most failures caught under a precision floor; and which
+    checks cause the noise."""
+    rate, key = ALERT_FAILURE_RATE, str(ALERT_FAILURE_RATE)
+    groups = []
+    for ds, s in summary["datasets"].items():
+        groups.append((name(ds), s))
+        if ds in summary.get("detectable", {}):
+            groups.append((f"{name(ds)}, trace-detectable", summary["detectable"][ds]))
+    groups = [(lbl, s) for lbl, s in groups if key in s["default"].get("alerts", {}).get("operating_points", {})]
+    if not groups:
+        return []
+    tw = meta["config"]["tailwise"]
+    threshold = tw["keep_threshold"]
+    alert_rule = " or ".join(
+        ([f"{tw.get('alert_agree', 2)}+ answers ≥ {tw.get('alert_agree_threshold', 0.8)}"]
+         if tw.get("alert_agree", 2) else [])
+        + ([f"severity ≥ {tw['alert_severity']}"] if tw.get("alert_severity") else [])
+        + (["a keep rule"] if tw.get("alert_keep_rules", True) and str(meta.get("variant", "")).endswith("+rules") else [])
+    ) or "off"
+    lines = ["## Alerting: real failures against noise", "",
+             f"An engineer reads every trace Tailwise alerts on. Per 1,000 traces with {rate:.0%} failing (runs dropped "
+             "and tasks resampled as above, 95% interval in brackets): how many alerts are real failures and how many "
+             "are noise: first for the traces Tailwise keeps for review (any check at "
+             f"{threshold}), then for the ones it alerts on (`policy.alert`), then for alerting on severity at each "
+             "threshold instead. Random alerting is right "
+             f"{rate:.0%} of the time, so it reads {(1 - rate) / rate:.0f} false alerts per real one.", ""]
+    for label, s in groups:
+        a = s["default"]["alerts"]
+        lines += [f"### {label}", "",
+                  "| Alert when | Alerts / 1k | Real / 1k | Noise / 1k | Noise per real | Precision | Failures caught |",
+                  "| --- | --- | --- | --- | --- | --- | --- |"]
+        shipped = s["default"]["at_threshold"].get("resampled", {}).get(key)
+        if shipped:
+            lines.append(_alert_row("kept: the review queue", shipped))
+        tier = (s["default"].get("alert_tier") or {}).get(key)
+        if tier:
+            lines.append(_alert_row(f"**alert** ({alert_rule})", tier))
+        for p in a["operating_points"][key]:
+            if p["alerts_per_1k"] >= 0.05:
+                lines.append(_alert_row(f"severity ≥ {p['threshold']:.2f}", p))
+        lines.append("")
+    lines += [f"† Fewer than {FEW_ALERTS} alerts per draw on average: a rough precision.", ""]
+    floors = meta["config"].get("precision_floors") or []
+    rows = []
+    for label, s in groups:
+        rap = s["default"]["alerts"]["recall_at_precision"].get(key, {})
+        cells = []
+        for f in floors:
+            c = rap.get(str(f))
+            w = (c or {}).get("when_reached")
+            cells.append("n/a" if not c else "never" if not w else
+                         f"{w['recall']:.0%} caught, {_per_1k(w['alerts_per_1k'])} alerts/1k"
+                         + ("" if c["reachable"] >= 0.95 else f"; reached in {c['reachable']:.0%} of draws"))
+        rows.append(f"| {label} | " + " | ".join(cells) + " |")
+    if floors:
+        lines += ["### Most failures caught at a precision floor", "",
+                  f"For each floor, the lowest severity threshold whose alerts (at least 5 in the draw) are at least that "
+                  f"precise, at {rate:.0%} failing: the share of failures caught and alerts per 1,000 traces, over the "
+                  "draws where some threshold reaches the floor. \"Reached in\" below 95% means the floor is not "
+                  "reliably reachable. The threshold is picked on the draw it is measured on, so these are optimistic.",
+                  "",
+                  "| Dataset | " + " | ".join(f"Precision ≥ {f:.0%}" for f in floors) + " |",
+                  "| --- | " + " | ".join("---" for _ in floors) + " |", *rows, ""]
+    rows = []
+    for label, s in groups:
+        checks = []
+        for q, f in (s.get("flags") or {}).items():
+            at, alone = f.get("at_rate", {}).get(key), f.get("marginal", {})
+            if not at:
+                continue
+            m = alone.get("at_rate", {}).get(key) or {}
+            checks.append((float(m["precision"]) if m.get("precision") is not None else 2.0,
+                           f"| {label} | `{q}` | {_per_1k(at['alerts_per_1k'])} | {_pct(at.get('precision'))} | "
+                           f"{alone.get('runs', 0)} | {_per_1k(m.get('noise_per_1k'))} | "
+                           f"{_ci_pct(m.get('precision'), m.get('precision_ci95'))} |"))
+        rows += [r for _, r in sorted(checks, key=lambda c: c[0])]
+    if rows:
+        lines += ["### Which checks cause the noise", "",
+                  f"At {rate:.0%} failing. \"Alone\" is the runs that check alone flagged: turning it off removes exactly "
+                  f"those alerts. A check whose precision alone is near {rate:.0%} adds noise, not failures; the noisiest "
+                  "come first.", "",
+                  "| Dataset | Check | Fires / 1k | Precision | Runs it alone flagged | Noise / 1k it alone adds | "
+                  "Precision alone |", "| --- | --- | --- | --- | --- | --- | --- |", *rows, ""]
+    rows = []
+    for ds, s in summary["datasets"].items():
+        for which, a in (s.get("audit") or {}).items():
+            lbl = {"top_budget": f"top {meta['config'].get('review_budget', 0.05):.0%} by severity",
+                   "kept": "kept, as shipped"}[which]
+            rows.append(f"| {name(ds)} | {lbl} | {a['audited']} of {a['false_positives']} | {a['noise']} | "
+                        f"{a['missed_error']} | {a['ambiguous']} | {_pct(a['precision'])} | {_pct(a['precision_adjusted'])} |")
+    if rows:
+        lines += ["### Audited false positives", "",
+                  "A sample of the runs labelled successful that Tailwise alerted on, read by hand. \"Missed error\" is "
+                  "a run a reviewer would still call a failure (a policy breach τ-bench rewarded, a patch that passes "
+                  "the tests but is wrong). The adjusted precision applies the sample's share of missed errors to every "
+                  "false positive, at the dataset's own failure rate: an estimate, separate from the measured figures above.",
+                  "", "| Dataset | Alerts | Audited | Noise | Missed error | Ambiguous | Precision | Adjusted precision |",
+                  "| --- | --- | --- | --- | --- | --- | --- | --- |", *rows, ""]
     return lines
 
 
@@ -339,6 +468,7 @@ def write_report(out: Path, summary: dict[str, Any], meta: dict[str, Any], plot_
              "failed. Random keeping is the baseline: it finds failures at the dataset's failure rate.", "",
              summary_paragraph(summary, meta), ""]
     lines += review_section(summary, meta)
+    lines += alert_section(summary, meta)
     lines += cost_section(summary, meta)
     lines += ["## Run", "",
               f"- Tailwise {meta['tailwise_version']} (commit {meta['git_sha']}), Jev model {', '.join(meta['jev_models']) or 'n/a'}",

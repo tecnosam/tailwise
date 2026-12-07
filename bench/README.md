@@ -72,6 +72,28 @@ uv run bench publish results/<built-in> results/<tau-actions> \
   results/<built-in+rules> results/<tau-actions+rules>
 ```
 
+`uv run bench analyze <results folder>` recomputes a folder's
+`summary.json`, `report.md` and plots from its `runs.csv`, with no Tailwise
+and no Jev calls. Use it to add new metrics to old runs, or to apply new
+false-positive labels. The first time, it keeps the originals as
+`summary.orig.json` and `report.orig.md`. Settings the folder predates
+(`alert_thresholds`, `precision_floors`) come from `--config`.
+
+`uv run bench audit-sample <results folder>` adds false positives to
+`audit/fp_labels.csv` for a person to label by hand: successful runs that
+Tailwise kept or ranked in the top `review_budget`. It adds up to 50 per
+dataset, counting those already in the file, from τ-bench and SWE-agent
+only. Fill in each row's `category` with one of these, and add a `note`:
+
+- `noise`: nothing is wrong with the run.
+- `missed_error`: a reviewer would still call it a failure, such as a
+  τ-bench policy breach that was rewarded, or a SWE patch that passes the
+  tests but is wrong.
+- `ambiguous`.
+
+Have a second reader check a sample. `bench run` and `bench analyze` read
+the labels.
+
 `uv run pytest` runs the unit tests, and `uv run mypy src` type-checks the
 code. Neither needs the network.
 
@@ -354,6 +376,26 @@ trace-based detector can reach. Each run's labels are in `runs.csv`
 (`meta_trace_detectable`, `meta_gold_consistent_task`,
 `meta_mixup_not_in_trace`).
 
+**Alerting: real failures against noise.** An engineer on call reads every
+trace Tailwise alerts on. Ranking quality (ROC-AUC) does not tell them how
+many of those alerts are real. The report's alerting section gives the
+figures per 1,000 traces at a 5% production failure rate, drawn as the
+headline is drawn: tasks resampled, runs dropped to the rate, 100 draws,
+95% intervals. All of it is in `summary.json` at the dataset's own rate
+(`own`) and at each rate in `reference_failure_rates`.
+
+| Metric | Where in `summary.json` | What it says |
+| --- | --- | --- |
+| As shipped | `default.at_threshold.resampled` | Tailwise's keep decisions as alerts: precision with its interval, recall, alerts per 1,000 traces split into real and noise, and false alerts per real one (`noise_per_real`) |
+| Alert tier | `default.alert_tier` | The same for the kept runs Tailwise alerts on (`policy.alert`). The alert is recomputed from the recorded answers, as `analyze.alert`, so changing `tailwise.alert_*` in the config and running `bench analyze` costs nothing. For runs scored fresh, the harness checks it against the `alert` Tailwise returned |
+| Operating points | `default.alerts.operating_points` | The same for alerting on `severity ≥ t`, for each `t` in `alert_thresholds`: the volume against noise trade-off |
+| Recall at a precision floor | `default.alerts.recall_at_precision` | For each floor in `precision_floors`: the share of draws where some threshold with at least 5 alerts reaches the floor (`reachable`), and the recall and alert volume there (`when_reached`). The threshold is picked on the draw it is measured on, so this is optimistic |
+| Noise by check | `flags.<check>.at_rate`, `flags.<check>.marginal` | Each check's alerts, and the runs it alone flagged: turning the check off removes exactly those. A check whose precision alone is near the failure rate adds noise, not failures |
+| Audited precision | `datasets.<ds>.audit` | Only with labels in `audit/fp_labels.csv`. Precision of the kept runs and of the top `review_budget`, measured against the dataset's labels and adjusted: the sample's share of `missed_error` false positives is applied to all of them. An estimate, reported apart from the measured figures, at the dataset's own failure rate |
+
+A row marked † has fewer than 10 alerts per draw on average, so its
+precision is rough.
+
 **Diagnostics:**
 
 - for each check: how often it fires on failed runs and on successful runs;
@@ -408,7 +450,7 @@ Each run writes `results/<UTC timestamp>_<git sha>/`:
 | --- | --- |
 | `runs.csv` | One row per run: the label, `p_keep`, the decision, `answer_wrong` and the decision it alone would make, flags, severity, cause, every answer, tokens, cost, dataset metadata |
 | `summary.json` | Every metric, per dataset and subset, plus tokens, cost, duration, Tailwise version, Jev model and the config used |
-| `plots/*.png` | Budget curve, precision of kept runs, ROC, PR, reliability, checks on failed and successful runs, cost |
+| `plots/*.png` | Budget curve, precision of kept runs, ROC, PR, reliability, checks on failed and successful runs, cost, real against false alerts per 1,000 traces |
 | `report.md` | A summary of the results, the main tables and the plots |
 | `tailwise.yaml`, `tailwise.log` | The config Tailwise ran with and its log |
 | `errors.json` | Runs that could not be scored, if any |
@@ -427,7 +469,9 @@ the same `seed`. Delete `.cache/scores.sqlite` to score from scratch.
 ## Data handling
 
 - **Where the data lives.** Datasets download into `.cache/`, which is
-  git-ignored along with `results/`. Nothing from them is committed.
+  git-ignored along with `results/`. Nothing from them is committed except
+  `audit/fp_labels.csv`. That file holds run identifiers, Tailwise's
+  scores and hand labels, but no trace content.
 - **TRAIL's terms.**
   - Use it for evaluation only.
   - Never use it to train or tune anything, including questions or

@@ -135,8 +135,9 @@ func newHarness(t *testing.T, o harnessOpts) *harness {
 			Retry: retry.Policy{Attempts: o.retries + 1, Backoff: []time.Duration{time.Millisecond}}})
 	}
 	engine := pipeline.NewEngine(pipeline.Deps{
-		Models:   o.models,
-		Policy:   pipeline.NewPolicy(pipeline.PolicyConfig{KeepThreshold: 0.5, RandomFloor: 0.02}, o.rand),
+		Models: o.models,
+		Policy: pipeline.NewPolicy(pipeline.PolicyConfig{KeepThreshold: 0.5, RandomFloor: 0.02,
+			Alert: pipeline.AlertConfig{Agree: 2, AgreeThreshold: 0.8, KeepRules: true}}, o.rand),
 		Exporter: newExporter(t, uploader),
 		Logger:   o.logger,
 	})

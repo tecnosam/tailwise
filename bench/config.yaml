@@ -9,6 +9,11 @@ review_budget: 0.05      # the headline: share of reviewed runs that failed when
 # Production failure rates to translate precision to: the datasets fail far
 # more often (τ-bench ~40%, SWE-agent ~83%) than most production agents.
 reference_failure_rates: [0.02, 0.05, 0.10, 0.20]
+# Alerting on every run whose severity reaches a threshold: the thresholds to
+# sweep (the report's operating points), and the precision floors to report
+# the most recall under ("catch what you can with at most 1 false alert in 5").
+alert_thresholds: [0.30, 0.35, 0.40, 0.45, 0.50, 0.55, 0.60, 0.65, 0.70, 0.75, 0.80, 0.85, 0.90, 0.95]
+precision_floors: [0.5, 0.7, 0.8, 0.9]
 
 tailwise:
   # start: the harness runs `binary` with a generated config; false uses a
@@ -24,6 +29,12 @@ tailwise:
   evidence: grounded             # Tailwise's scorer.evidence: grounded (default) or first
   evidence_budget: 12000         # Tailwise's scorer.evidence_budget, for grounded
   rules: ""                      # a folder of <dataset>.yaml heuristic rules (e.g. rules); checked on the cached answers
+  # Tailwise's policy.alert: which kept runs alert an engineer. Recomputed from
+  # the cached answers, so changing these costs nothing.
+  alert_agree: 2                 # answers that must reach alert_agree_threshold; 0 off
+  alert_agree_threshold: 0.8
+  alert_severity: 0              # alert at this severity; 0 off
+  alert_keep_rules: true         # a keep rule alerts
 
 cost:
   usd_per_million_input_tokens: 0.042   # Jev; output tokens are free

@@ -25,6 +25,16 @@ const (
 	RuleKeepRule Rule = "keep_rule"
 )
 
+// AlertBy is which alert criterion fired. Bounded, so safe as a metric
+// attribute.
+type AlertBy string
+
+const (
+	AlertByAgreement AlertBy = "agreement"
+	AlertBySeverity  AlertBy = "severity"
+	AlertByKeepRule  AlertBy = "keep_rule"
+)
+
 type Score struct {
 	// P is p_keep: the highest answer among the questions that decide, the
 	// decision question alone unless the manifest lists more.
@@ -63,6 +73,10 @@ type Decision struct {
 	// left out of the average; action_wrong on a trace without actions is 0.
 	// Each signal rule counts too, 1 when it fired. A keep rule makes it 1.
 	Severity float64
+	// Alert marks a kept trace with enough evidence to alert an engineer
+	// about, not only to queue for review; AlertBy says which criterion.
+	Alert   bool
+	AlertBy AlertBy
 }
 
 // Ranked is whether Severity means anything: the model scored the trace, or

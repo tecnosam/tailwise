@@ -47,9 +47,11 @@ func TestExportKeptTrace(t *testing.T) {
 	up := &fakeUploader{}
 	exp := New(up, map[string]string{"openinference.project.name": "tailwise"})
 	before := time.Now()
+	alerting := withSeverity(keepHigh, 0.8)
+	alerting.Alert, alerting.AlertBy = true, pipeline.AlertByAgreement
 	err := exp.Send(context.Background(), pipeline.Record{
 		Trace:    sampleTrace(),
-		Decision: withSeverity(keepHigh, 0.8),
+		Decision: alerting,
 		Model:    "kev-latest",
 		Latency:  93 * time.Millisecond,
 		Answers:  map[string]pipeline.Probability{"answer_wrong": 0.95, "unsupported_answer": 0.75},
@@ -90,6 +92,7 @@ func TestExportKeptTrace(t *testing.T) {
 		"eval.decision":            "keep",
 		"eval.rule":                "above_threshold",
 		"eval.flags":               "answer_wrong,unsupported_answer",
+		"eval.alert_by":            "agreement",
 
 		"eval.model": "kev-latest",
 	}
@@ -103,6 +106,9 @@ func TestExportKeptTrace(t *testing.T) {
 		if got := a[k].GetDoubleValue(); got != want {
 			t.Errorf("root %s = %v, want %v", k, got, want)
 		}
+	}
+	if !a["eval.alert"].GetBoolValue() {
+		t.Error("eval.alert not true on an alerting trace")
 	}
 	if _, ok := a["tailwise.evidence.2"]; ok {
 		t.Error("unexpected tailwise.evidence.2")
@@ -155,7 +161,10 @@ func TestExportFallbackKeepOmitsProbabilities(t *testing.T) {
 	if a["eval.rule"].GetStringValue() != "fallback" {
 		t.Errorf("eval attributes = %v", a)
 	}
-	for _, key := range []string{"eval.p_keep", "tailwise.evidence.0"} {
+	if a["eval.alert"].GetBoolValue() {
+		t.Error("eval.alert true on a fallback keep")
+	}
+	for _, key := range []string{"eval.p_keep", "eval.alert_by", "tailwise.evidence.0"} {
 		if _, ok := a[key]; ok {
 			t.Errorf("attribute %s present, want it omitted", key)
 		}

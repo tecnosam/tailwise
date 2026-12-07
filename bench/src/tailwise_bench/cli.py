@@ -1,9 +1,13 @@
-"""uv run bench run --datasets tau,swe[,trail] [--dry-run] [--limit N] [--config bench/config.yaml]"""
+"""uv run bench run --datasets tau,swe[,trail] [--dry-run] [--limit N] [--config bench/config.yaml]
+
+Also: bench analyze <results folder> (recompute from runs.csv), bench audit-sample <results folder>,
+bench investigate, bench publish."""
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import csv
 import json
 import subprocess
 import sys
@@ -17,7 +21,7 @@ from . import analyze, publish, report, rules, source
 from .budget import BudgetGuard
 from .cache import ScoreCache
 from .client import ScoringClient
-from .config import Config, load
+from .config import Config, from_dict, load
 from .loaders import swe, tau, trail
 from .runner import RunResult, estimate, run
 from .service import Tailwise, version
@@ -26,6 +30,8 @@ from .types import Run
 
 DEFAULT_CONFIG = Path(__file__).resolve().parents[2] / "config.yaml"
 DATASETS = ("tau", "swe", "trail")
+ALERT_KEYS = ("alert_agree", "alert_agree_threshold", "alert_severity", "alert_keep_rules")
+DEFAULT_LABELS = DEFAULT_CONFIG.parent / "audit" / "fp_labels.csv"
 
 
 def git_sha(repo: Path) -> str:
@@ -144,7 +150,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         if verdicts is not None:
             # A keep rule decides without Jev, so with the rules those runs cost nothing.
             meta["tokens_with_rules"] = sum(r["tokens"] for r in rows)
-        summary = analyze.summary(rows, cfg)
+        summary = analyze.summary(rows, cfg, analyze.read_labels(DEFAULT_LABELS))
         report.write_csv(out / "runs.csv", rows)
         report.write_json(out / "summary.json", {"meta": meta, **summary})
         plot_paths = report.make_plots(summary, analyze.roc_pr_curves(rows), out / "plots")
@@ -201,6 +207,62 @@ def cmd_investigate(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_analyze(args: argparse.Namespace) -> int:
+    """Recompute a results folder's summary, report and plots from its
+    runs.csv: no Tailwise, no Jev calls. The alert column is recomputed under
+    the config's alert settings. The first time, the original summary.json,
+    report.md and runs.csv are kept as *.orig.*."""
+    folder = Path(args.folder)
+    old = json.loads((folder / "summary.json").read_text())
+    meta = old["meta"]
+    current = load(Path(args.config))
+    cfg = from_dict(meta["config"], current)
+    # The alert is recomputed from the answers, so --config's alert settings
+    # apply: trying new ones is free.
+    cfg = replace(cfg, tailwise=replace(cfg.tailwise, **{k: getattr(current.tailwise, k) for k in ALERT_KEYS}))
+    for name in ("summary.json", "report.md", "runs.csv"):
+        orig = folder / name.replace(".", ".orig.", 1)
+        if (folder / name).exists() and not orig.exists():
+            orig.write_bytes((folder / name).read_bytes())
+    rows = analyze.with_alerts(analyze.read_rows(folder / "runs.csv"), cfg)
+    summary = analyze.summary(rows, cfg, analyze.read_labels(Path(args.labels)))
+    report.write_csv(folder / "runs.csv", rows)
+    meta["config"] = {**meta["config"], "alert_thresholds": list(cfg.alert_thresholds),
+                      "precision_floors": list(cfg.precision_floors),
+                      "tailwise": {**meta["config"]["tailwise"],
+                                   **{k: getattr(cfg.tailwise, k) for k in ALERT_KEYS}}}
+    meta["reanalyzed"] = {"at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                          "git_sha": git_sha(cfg.base.parent), "labels": str(args.labels)}
+    report.write_json(folder / "summary.json", {"meta": meta, **summary})
+    plot_paths = report.make_plots(summary, analyze.roc_pr_curves(rows), folder / "plots")
+    baseline = json.loads((Path(args.baseline) / "summary.json").read_text()) if args.baseline else None
+    notes = Path(args.notes).read_text() if args.notes else ""
+    report.write_report(folder, summary, meta, plot_paths, baseline, notes)
+    print(f"{report.summary_paragraph(summary, meta)}\n\nRewrote {folder}")
+    return 0
+
+
+def cmd_audit_sample(args: argparse.Namespace) -> int:
+    """Add false positives from a results folder to the audit file, for a
+    reviewer to fill in each one's category."""
+    folder = Path(args.folder)
+    cfg = from_dict(json.loads((folder / "summary.json").read_text())["meta"]["config"], load(Path(args.config)))
+    out = Path(args.labels)
+    have: list[dict[str, Any]] = []
+    if out.exists():
+        with out.open(newline="") as f:
+            have = list(csv.DictReader(f))
+    names = {d.strip() for d in args.datasets.split(",") if d.strip()}
+    rows = [r for r in analyze.read_rows(folder / "runs.csv") if r["dataset"] in names]
+    new = analyze.audit_sample(rows, cfg.review_budget, args.per_dataset, cfg.seed,
+                               {(r["dataset"], r["run_id"]) for r in have})
+    out.parent.mkdir(parents=True, exist_ok=True)
+    report.write_csv(out, [*have, *new])
+    print(f"Added {len(new)} false positives to {out} ({len(have) + len(new)} in all); "
+          f"fill in category ({', '.join(analyze.AUDIT_CATEGORIES)}) and note.")
+    return 0
+
+
 def cmd_publish(args: argparse.Namespace) -> int:
     data = publish.write([Path(r) for r in args.runs], Path(args.out))
     print(f"Wrote {args.out}: {len(data['results'])} results")
@@ -240,11 +302,26 @@ def main(argv: list[str] | None = None) -> int:
     inv.add_argument("--control", type=int, default=200, help="with --completeness-check: successful runs sampled")
     inv.add_argument("--dry-run", action="store_true", help="with an experiment: count and project cost, no calls")
     inv.add_argument("--config", default=str(DEFAULT_CONFIG))
+    an = sub.add_parser("analyze", help="recompute a results folder's summary and report from runs.csv (no API calls)")
+    an.add_argument("folder", help="a results folder with runs.csv and summary.json")
+    an.add_argument("--labels", default=str(DEFAULT_LABELS), help="the false-positive audit file")
+    an.add_argument("--baseline", help="an earlier results folder: the report compares this run with it")
+    an.add_argument("--notes", help="a Markdown file added to the report")
+    an.add_argument("--config", default=str(DEFAULT_CONFIG),
+                    help="settings the folder predates (alert_thresholds, precision_floors) come from here")
+    au = sub.add_parser("audit-sample", help="add a sample of a results folder's false positives to the audit file")
+    au.add_argument("folder", help="a results folder with runs.csv")
+    au.add_argument("--per-dataset", type=int, default=50, help="false positives per dataset, counting those there")
+    au.add_argument("--datasets", default="tau,swe",
+                    help="datasets to sample; TRAIL is left out by default (evaluation only under its terms)")
+    au.add_argument("--labels", default=str(DEFAULT_LABELS))
+    au.add_argument("--config", default=str(DEFAULT_CONFIG))
     pub = sub.add_parser("publish", help="write the website's figures from results folders")
     pub.add_argument("runs", nargs="+", help="results folders: built-in, manifest and +rules runs")
     pub.add_argument("--out", default=str(DEFAULT_CONFIG.parent / "published" / "benchmark.json"))
     args = p.parse_args(argv)
-    return {"investigate": cmd_investigate, "publish": cmd_publish}.get(args.cmd, cmd_run)(args)
+    return {"investigate": cmd_investigate, "publish": cmd_publish, "analyze": cmd_analyze,
+            "audit-sample": cmd_audit_sample}.get(args.cmd, cmd_run)(args)
 
 
 if __name__ == "__main__":
