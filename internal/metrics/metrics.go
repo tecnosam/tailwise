@@ -61,7 +61,7 @@ func New(meter metric.Meter) (*Recorder, error) {
 		rpcDuration:    b.histogram("rpc.server.call.duration", "Duration of gRPC calls the engine answered."),
 		scoreDuration:  b.histogram("tailwise.scorer.duration", "Duration of calls to a decision model, retries included."),
 		exportDuration: b.histogram("tailwise.export.duration", "Duration of sending a kept trace to a back end."),
-		decisions:      b.counter("tailwise.decisions", "{trace}", "Traces decided, by decision and reason."),
+		decisions:      b.counter("tailwise.decisions", "{trace}", "Traces decided, by decision, reason and whether they alerted."),
 		errors:         b.counter("tailwise.errors", "{error}", "Errors reported to the error pipeline."),
 	}
 	return r, b.err
@@ -101,7 +101,8 @@ func (r *Recorder) ScoreFinished(ctx context.Context, res pipeline.ScoreResult) 
 func (r *Recorder) TraceDecided(ctx context.Context, rec pipeline.Record) {
 	attrs := append(modelAttrs(string(rec.Agent), string(rec.Model)),
 		attribute.String("tailwise.decision", rec.Decision.Label()),
-		attribute.String("tailwise.rule", string(rec.Decision.Rule)))
+		attribute.String("tailwise.rule", string(rec.Decision.Rule)),
+		attribute.Bool("tailwise.alert", rec.Decision.Alert))
 	// The cause is bounded by the manifest's choices; the reason itself is free
 	// text and stays out of metrics.
 	if c := rec.Decision.Cause; c != "" {

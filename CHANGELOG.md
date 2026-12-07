@@ -6,6 +6,44 @@ All notable changes to Tailwise are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Alerts: the kept traces worth paging for.**
+  - Keeping a trace still queues it for review.
+  - A smaller set of kept traces is now marked as alerts (`alert`,
+    `alert_by`, `eval.alert`, `eval.alert_by`, and `tailwise.alert` on
+    `tailwise.decisions`).
+  - By default, a kept trace alerts when two or more of the model's yes/no
+    answers reach 0.8, or a keep rule fired. A random-floor sample or a
+    fallback never alerts.
+  - Configure it under `policy.alert` (`agree`, `agree_threshold`,
+    `severity`, `keep_rules`).
+  - At a 5% failure rate, alerts drop false alerts per real failure from 7.2
+    to 0.6 on SWE-agent (held-out runs: 10.1 to 0.5) and from 10.7 to 3.4 on
+    trace-detectable τ-bench with the action checks. They catch 20–28% of
+    failures, against 70–90% for keeping.
+
+- **Precision as an alert, in the benchmark.**
+  - The report's new alerting section gives, per 1,000 traces at 5% failing,
+    how many of Tailwise's alerts are real failures and how many are noise,
+    with 95% intervals.
+  - It does this for the shipped keep decisions and for a sweep of severity
+    thresholds.
+  - It gives the most failures caught under a precision floor of 50, 70, 80
+    or 90%.
+  - It shows which checks add noise: the runs each check alone flagged.
+  - On the 2026-11-05 runs at 5% failing, the shipped decisions are 8%
+    precise on τ-bench (6–10%) and 12% on SWE-agent (9–17%), about 12 and 7
+    false alerts per real one. No severity threshold reliably reaches 50%
+    precision on either.
+- `bench analyze <folder>`: recomputes a results folder from its `runs.csv`,
+  with no API calls.
+- `bench audit-sample <folder>` and `bench/audit/fp_labels.csv`: hand
+  labels for false positives. A run labelled successful can still be a real
+  error. Where labels exist, the report adds an audit-adjusted precision
+  next to the measured one.
+- `published/benchmark.json` schema 2 adds `alerting` to each row.
+
 ## [0.2.0] - 2026-11-05
 
 Ranks traces for review, checks heuristic rules for free, and reads

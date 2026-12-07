@@ -185,6 +185,12 @@ func (c File) validateErrorSinks(p *problems) {
 func (c File) validatePolicy(p *problems) {
 	p.unit("policy.keep_threshold", c.Policy.KeepThreshold)
 	p.unit("policy.random_floor", c.Policy.RandomFloor)
+	p.atLeast("policy.alert.agree", c.Policy.Alert.Agree, 0)
+	p.unit("policy.alert.agree_threshold", c.Policy.Alert.AgreeThreshold)
+	p.unit("policy.alert.severity", c.Policy.Alert.Severity)
+	if c.Policy.Alert.Agree > 0 && c.Policy.Alert.AgreeThreshold == 0 {
+		p.add("policy.alert.agree_threshold must be above 0 when policy.alert.agree is on")
+	}
 }
 
 // Safe as a NATS subject token and stream suffix.

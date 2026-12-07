@@ -9,6 +9,22 @@ type PolicyConfig struct {
 	KeepThreshold Probability
 	// RandomFloor is the share of below-threshold traces kept at random.
 	RandomFloor Probability
+	Alert       AlertConfig
+}
+
+// AlertConfig picks, from the kept traces, the few to alert someone about.
+// Keeping is for review, so it errs towards keeping; an alert pulls in an
+// engineer, so it needs stronger evidence. A kept trace alerts when any
+// criterion that is on holds.
+type AlertConfig struct {
+	// Agree is how many of the model's yes/no answers must reach
+	// AgreeThreshold: several checks sure of a problem at once. 0 turns it off.
+	Agree          int
+	AgreeThreshold Probability
+	// Severity alerts on a trace whose severity reaches it. 0 turns it off.
+	Severity Probability
+	// KeepRules alerts on every trace a keep rule kept.
+	KeepRules bool
 }
 
 // Policy is safe for concurrent use as long as its random source is.
@@ -63,6 +79,39 @@ func (p *Policy) DecideChecks(pKeep Probability, checks []Check, answers map[str
 	d.Severity = average(counted)
 	d.Keep, d.Rule = p.keepIf(len(flags) > 0)
 	return d, flags
+}
+
+// Alert is whether a kept trace should alert someone, and which criterion
+// said so. Only a trace kept on its scores or by a keep rule can alert: not a
+// random-floor sample, and not a fallback.
+func (p *Policy) Alert(d Decision, answers map[string]Probability) (bool, AlertBy) {
+	a := p.cfg.Alert
+	switch {
+	case !d.Keep:
+		return false, ""
+	case d.Rule == RuleKeepRule:
+		if a.KeepRules {
+			return true, AlertByKeepRule
+		}
+		return false, ""
+	case d.Rule != RuleAboveThreshold:
+		return false, ""
+	case a.Agree > 0 && agreeing(answers, a.AgreeThreshold) >= a.Agree:
+		return true, AlertByAgreement
+	case a.Severity > 0 && d.Severity >= float64(a.Severity):
+		return true, AlertBySeverity
+	}
+	return false, ""
+}
+
+func agreeing(answers map[string]Probability, threshold Probability) int {
+	n := 0
+	for _, a := range answers {
+		if a >= threshold {
+			n++
+		}
+	}
+	return n
 }
 
 func average(ps []Probability) float64 {

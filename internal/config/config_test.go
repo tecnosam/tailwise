@@ -182,6 +182,10 @@ func TestLoadErrors(t *testing.T) {
 	}{
 		{"threshold above 1", base + "policy:\n  keep_threshold: 1.5\n", testManifest, "policy.keep_threshold must be in [0, 1]"},
 		{"negative floor", base + "policy:\n  random_floor: -0.1\n", testManifest, "policy.random_floor must be in [0, 1]"},
+		{"negative alert agree", base + "policy:\n  alert:\n    agree: -1\n", testManifest, "policy.alert.agree must not be negative"},
+		{"alert severity above 1", base + "policy:\n  alert:\n    severity: 2\n", testManifest, "policy.alert.severity must be in [0, 1]"},
+		{"alert agree with no threshold", base + "policy:\n  alert:\n    agree_threshold: 0\n", testManifest, "policy.alert.agree_threshold must be above 0"},
+		{"unknown alert key", base + "policy:\n  alert:\n    page: true\n", testManifest, "page"},
 		{"removed alert section", base + "alert:\n  severity_high: 0.8\n", testManifest, "alert"},
 		{"bad duration", "scorer:\n  manifest: manifest.json\n  timeout: soon\n", testManifest, "soon"},
 		{"bad backoff", "scorer:\n  manifest: manifest.json\n  backoff: [1s, later]\n", testManifest, "later"},

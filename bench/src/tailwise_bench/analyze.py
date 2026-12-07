@@ -19,9 +19,13 @@ any review order.
 
 from __future__ import annotations
 
+import csv
 from collections import Counter
 from collections.abc import Sequence
+from pathlib import Path
 from typing import Any
+
+import numpy as np
 
 from . import metrics
 from .config import Config
@@ -36,6 +40,23 @@ def severity(answers: dict[str, float | None], deciding: list[str], signals: Seq
     (internal/pipeline/policy.go)."""
     got = [*signals, *(a for a in (answers.get(q) for q in deciding) if a is not None)]
     return sum(got) / len(got) if got else 0.0
+
+
+def alert(row: dict[str, Any], answers: dict[str, float | None], cfg: Config) -> tuple[int, str]:
+    """Tailwise's alert on a kept run (internal/pipeline/policy.go Alert):
+    enough answers at once at the agreement threshold, or severity when that
+    criterion is on, or a keep rule. Returns 1 or 0 and the criterion."""
+    tw = cfg.tailwise
+    if not row.get("kept"):
+        return 0, ""
+    if row.get("rule_keep"):
+        return (1, "keep_rule") if tw.alert_keep_rules else (0, "")
+    if tw.alert_agree > 0 and sum(1 for a in answers.values()
+                                  if a is not None and a >= tw.alert_agree_threshold - 1e-12) >= tw.alert_agree:
+        return 1, "agreement"
+    if tw.alert_severity > 0 and (row.get("severity") or 0.0) >= tw.alert_severity - 1e-12:
+        return 1, "severity"
+    return 0, ""
 
 
 def apply_rules(row: dict[str, Any], verdicts: list[dict[str, Any]], answers: dict[str, float | None],
@@ -106,6 +127,11 @@ def rows(runs: list[Run], results: dict[str, dict[str, Any]], errors: dict[str, 
         row["severity_jev"], row["kept_jev"] = row["severity"], row["kept"]
         if verdicts is not None:
             apply_rules(row, verdicts.get(run.trace_id, []), answers, deciding)
+        row["alert"], row["alert_by"] = alert(row, answers, cfg)
+        if verdicts is None and scored and r and not r.get("cached") and "alert" in r \
+                and bool(r["alert"]) != bool(row["alert"]):
+            raise ValueError(f"{run.run_id}: alert {row['alert']} differs from Tailwise's {r['alert']}: "
+                             "analyze.alert no longer matches internal/pipeline/policy.go")
         out.append(row)
     return out
 
@@ -123,12 +149,24 @@ def _rule(rows_: list[dict[str, Any]], score: str, kept: str, probability: str, 
     s = scores(score)
     p = [r[probability] if r[probability] is not None else 0.0 for r in rows_]
     pred = [r[kept] or 0 for r in rows_]
+    groups = [r["task"] for r in rows_]
+    alerting = metrics.alert_metrics(y, s, [], [], cfg.reference_failure_rates, cfg.random_seeds, cfg.seed,
+                                     groups=groups, pred=[r.get("alert") or 0 for r in rows_])["shipped"]
+    alerts = metrics.alert_metrics(y, s, (*cfg.alert_thresholds, cfg.tailwise.keep_threshold), cfg.precision_floors,
+                                   cfg.reference_failure_rates, cfg.random_seeds, cfg.seed, groups=groups, pred=pred)
     return {
         "review": metrics.review_precision(y, s, cfg.review_budget, cfg.reference_failure_rates,
-                                           cfg.random_seeds, cfg.seed, groups=[r["task"] for r in rows_],
+                                           cfg.random_seeds, cfg.seed, groups=groups,
                                            baseline=scores(baseline) if baseline else None),
         "at_threshold": {"threshold": cfg.tailwise.keep_threshold,
-                         **metrics.threshold_metrics(y, pred, cfg.reference_failure_rates)},
+                         **metrics.threshold_metrics(y, pred, cfg.reference_failure_rates),
+                         # The same decisions resampled: intervals, and alerts per 1,000 traces.
+                         "resampled": alerts.pop("shipped")},
+        # Alerting on severity >= threshold, swept; and the most recall under
+        # each precision floor.
+        "alerts": alerts,
+        # Tailwise's alert tier (policy.alert), recomputed from the answers.
+        "alert_tier": alerting,
         **metrics.ranking_metrics(y, s),
         "budget_curve": metrics.budget_curve(y, s, cfg.budgets, cfg.random_seeds, cfg.seed),
         "calibration": metrics.calibration(y, p),
@@ -162,7 +200,7 @@ def group_summary(rows_: list[dict[str, Any]], cfg: Config) -> dict[str, Any]:
             "rules": metrics.flag_stats([r["failed"] for r in rows_],
                                         [[f for f in r["rules_fired"].split("; ") if f] for r in rows_])}
            if ruled else {}),
-        "flags": metrics.flag_stats(y, [[f for f in r["flags"].split("; ") if f] for r in scored]),
+        "flags": _flags(scored, cfg),
         "causes": {
             "failed_runs": dict(Counter(r["cause"] or "(none)" for r in scored if r["failed"]).most_common()),
             "successful_runs": dict(Counter(r["cause"] or "(none)" for r in scored if not r["failed"]).most_common()),
@@ -173,7 +211,142 @@ def group_summary(rows_: list[dict[str, Any]], cfg: Config) -> dict[str, Any]:
     }
 
 
-def summary(rows_: list[dict[str, Any]], cfg: Config) -> dict[str, Any]:
+def _flags(scored: list[dict[str, Any]], cfg: Config) -> dict[str, Any]:
+    """Each check's counts, and its precision as an alert: overall and for
+    the runs it alone flagged."""
+    y = [r["failed"] for r in scored]
+    fl = [[f for f in r["flags"].split("; ") if f] for r in scored]
+    out = metrics.flag_stats(y, fl)
+    for f, extra in metrics.flag_precision(y, fl, cfg.reference_failure_rates, cfg.random_seeds, cfg.seed,
+                                           groups=[r["task"] for r in scored]).items():
+        out[f].update(extra)
+    return out
+
+
+AUDIT_CATEGORIES = ("noise", "missed_error", "ambiguous")
+
+
+def audit_sample(rows_: list[dict[str, Any]], budget: float, per_dataset: int, seed: int,
+                 have: set[tuple[str, str]]) -> list[dict[str, Any]]:
+    """False positives to audit by hand: successful runs in the top `budget`
+    share by severity or kept by Tailwise, up to `per_dataset` per dataset
+    (counting those already in the file), drawn with `seed`."""
+    out = []
+    rng = np.random.default_rng(seed + 6)
+    for ds in sorted({r["dataset"] for r in rows_}):
+        scored = [r for r in rows_ if r["dataset"] == ds and r["p_keep"] is not None]
+        order = metrics.rank_order(np.asarray([r["severity"] or 0.0 for r in scored], dtype=float), seed)
+        top = set(order[:metrics.budget_k(budget, len(scored))].tolist())
+        fps = [(i in top, r) for i, r in enumerate(scored) if not r["failed"] and (i in top or r["kept"] == 1)]
+        done = sum((ds, str(r["run_id"])) in have for _, r in fps)
+        todo = [x for x in fps if (ds, str(x[1]["run_id"])) not in have]
+        pick = rng.permutation(len(todo))[:max(0, per_dataset - done)]
+        for i in sorted(pick.tolist()):
+            in_top, r = todo[i]
+            out.append({"dataset": ds, "subset": r["subset"], "run_id": r["run_id"], "trace_id": r["trace_id"],
+                        "task": r["task"], "severity": r["severity"], "kept": r["kept"], "in_top_budget": int(in_top),
+                        "flags": r["flags"], "cause": r["cause"],
+                        "meta_reward": r.get("meta_reward"), "meta_exit_status": r.get("meta_exit_status"),
+                        "category": "", "note": ""})
+    return out
+
+
+def audit(rows_: list[dict[str, Any]], labels: dict[tuple[str, str], str], budget: float, seed: int) -> dict[str, Any]:
+    """Precision measured against the dataset's labels, and adjusted by a
+    hand audit of a sample of the false positives. "missed_error" marks a
+    run labelled successful that a reviewer would still call a failure (a
+    τ-bench policy breach with reward 1, a SWE patch that passes the tests
+    but is wrong): it was a true alert. The sample's share of missed errors is
+    applied to every false positive of the set, so the adjusted figure is an
+    estimate, given with how many were audited."""
+    scored = [r for r in rows_ if r["p_keep"] is not None]
+    if not scored:
+        return {}
+    order = metrics.rank_order(np.asarray([r["severity"] or 0.0 for r in scored], dtype=float), seed)
+    top = set(order[:metrics.budget_k(budget, len(scored))].tolist())
+    sets = {"top_budget": [r for i, r in enumerate(scored) if i in top],
+            "kept": [r for r in scored if r["kept"] == 1]}
+    out: dict[str, Any] = {}
+    for name_, rs in sets.items():
+        tp = sum(r["failed"] for r in rs)
+        fps = [r for r in rs if not r["failed"]]
+        got = [labels[(r["dataset"], str(r["run_id"]))] for r in fps if (r["dataset"], str(r["run_id"])) in labels]
+        if not rs or not got:
+            continue
+        counts = {c: got.count(c) for c in AUDIT_CATEGORIES}
+        missed = counts["missed_error"] / len(got)
+        out[name_] = {"alerts": len(rs), "false_positives": len(fps), "audited": len(got), **counts,
+                      "precision": tp / len(rs), "precision_adjusted": (tp + missed * len(fps)) / len(rs)}
+    return out
+
+
+def read_labels(path: Path) -> dict[tuple[str, str], str]:
+    """The audited false positives: (dataset, run_id) → category; rows not
+    yet labelled are left out."""
+    if not path.exists():
+        return {}
+    out = {}
+    with path.open(newline="") as f:
+        for r in csv.DictReader(f):
+            c = (r.get("category") or "").strip()
+            if not c:
+                continue
+            if c not in AUDIT_CATEGORIES:
+                raise ValueError(f"{path}: {r['dataset']} {r['run_id']}: category {c!r} is not one of {AUDIT_CATEGORIES}")
+            out[(r["dataset"], r["run_id"])] = c
+    return out
+
+
+# Columns of runs.csv kept as text; the rest are numbers or empty (None).
+TEXT_COLUMNS = {"dataset", "subset", "run_id", "trace_id", "task", "flags", "cause", "tokens_source", "error",
+                "rules_fired"}
+
+
+def read_rows(path: Path) -> list[dict[str, Any]]:
+    """runs.csv back into the rows analyze.rows made."""
+    def value(k: str, v: str) -> Any:
+        if k in TEXT_COLUMNS:
+            return v
+        if v == "":
+            return None
+        for kind in (int, float):
+            try:
+                return kind(v)
+            except ValueError:
+                pass
+        return v
+
+    def task(r: dict[str, Any]) -> str:
+        # Folders older than the task column: as task_group derives it.
+        if r.get("meta_task_id") is not None:
+            return f"{r['dataset']}:{r.get('meta_domain') or ''}:{r['meta_task_id']}"
+        if r.get("meta_instance_id"):
+            return f"{r['dataset']}:{r['meta_instance_id']}"
+        return f"{r['dataset']}:{r['run_id']}"
+
+    with path.open(newline="") as f:
+        rows_ = [{k: value(k, v) for k, v in r.items()} for r in csv.DictReader(f)]
+    for r in rows_:
+        if "task" not in r:
+            r["task"] = task(r)
+        r.setdefault("severity_jev", r.get("severity"))
+        r.setdefault("kept_jev", r.get("kept"))
+    return rows_
+
+
+def with_alerts(rows_: list[dict[str, Any]], cfg: Config) -> list[dict[str, Any]]:
+    """The alert recomputed on rows read back from runs.csv, under cfg's
+    alert settings, from each row's answer_<question> columns."""
+    for r in rows_:
+        answers: dict[str, float | None] = {k.removeprefix("answer_"): float(v) for k, v in r.items()
+                                            if k.startswith("answer_") and k != "answer_wrong"
+                                            and isinstance(v, int | float)}
+        r["alert"], r["alert_by"] = alert(r, answers, cfg)
+    return rows_
+
+
+def summary(rows_: list[dict[str, Any]], cfg: Config,
+            labels: dict[tuple[str, str], str] | None = None) -> dict[str, Any]:
     """Per dataset, per dataset subset, and every run pooled. A dataset whose
     runs are labelled with meta_trace_detectable (τ-bench) also gets its
     trace-detectable runs alone, under "detectable": the runs whose label a
@@ -181,6 +354,8 @@ def summary(rows_: list[dict[str, Any]], cfg: Config) -> dict[str, Any]:
     out: dict[str, Any] = {"datasets": {}, "subsets": {}, "detectable": {}}
     for ds in sorted({r["dataset"] for r in rows_}):
         out["datasets"][ds] = group_summary([r for r in rows_ if r["dataset"] == ds], cfg)
+        if labels and (a := audit([r for r in rows_ if r["dataset"] == ds], labels, cfg.review_budget, cfg.seed)):
+            out["datasets"][ds]["audit"] = a
         detectable = [r for r in rows_ if r["dataset"] == ds and r.get("meta_trace_detectable") == 1]
         if detectable:
             out["detectable"][ds] = group_summary(detectable, cfg)

@@ -143,3 +143,40 @@ func TestDecideChecks(t *testing.T) {
 		t.Errorf("no checks: %+v, flags %q", d, flags)
 	}
 }
+
+// A kept trace alerts only on strong evidence: several answers sure at once,
+// severity when that criterion is on, or a keep rule. Samples and fallbacks
+// never alert.
+func TestAlert(t *testing.T) {
+	cfg := testConfig
+	cfg.Alert = AlertConfig{Agree: 2, AgreeThreshold: 0.8, KeepRules: true}
+	withSeverity := cfg
+	withSeverity.Alert.Severity = 0.7
+	sure := map[string]Probability{"answer_wrong": 0.9, "unsupported": 0.8, "missing_tools": 0.1}
+	one := map[string]Probability{"answer_wrong": 0.95, "unsupported": 0.79}
+	kept := Decision{Keep: true, Scored: true, Rule: RuleAboveThreshold, Severity: 0.75}
+	tests := []struct {
+		name    string
+		cfg     PolicyConfig
+		d       Decision
+		answers map[string]Probability
+		want    AlertBy
+	}{
+		{"two answers agree", cfg, kept, sure, AlertByAgreement},
+		{"one sure answer is not enough", cfg, kept, one, ""},
+		{"severity criterion", withSeverity, kept, one, AlertBySeverity},
+		{"severity below its bar", withSeverity, Decision{Keep: true, Scored: true, Rule: RuleAboveThreshold, Severity: 0.6}, one, ""},
+		{"dropped never alerts", cfg, Decision{Scored: true, Rule: RuleBelowThreshold}, sure, ""},
+		{"random-floor sample never alerts", cfg, Decision{Keep: true, Scored: true, Rule: RuleRandomFloor}, sure, ""},
+		{"fallback never alerts", cfg, Decision{Keep: true, Rule: RuleFallback}, nil, ""},
+		{"keep rule", cfg, Decision{Keep: true, Rule: RuleKeepRule, Severity: 1}, nil, AlertByKeepRule},
+		{"keep rules off", testConfig, Decision{Keep: true, Rule: RuleKeepRule, Severity: 1}, nil, ""},
+		{"all off", testConfig, kept, sure, ""},
+	}
+	for _, tt := range tests {
+		alert, by := NewPolicy(tt.cfg, nil).Alert(tt.d, tt.answers)
+		if alert != (tt.want != "") || by != tt.want {
+			t.Errorf("%s: alert %t by %q, want %q", tt.name, alert, by, tt.want)
+		}
+	}
+}

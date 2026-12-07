@@ -144,6 +144,15 @@ type Scorer struct {
 type Policy struct {
 	KeepThreshold float64 `yaml:"keep_threshold"`
 	RandomFloor   float64 `yaml:"random_floor"`
+	Alert         Alert   `yaml:"alert"`
+}
+
+// Alert picks the kept traces worth alerting an engineer about.
+type Alert struct {
+	Agree          int     `yaml:"agree"`
+	AgreeThreshold float64 `yaml:"agree_threshold"`
+	Severity       float64 `yaml:"severity"`
+	KeepRules      bool    `yaml:"keep_rules"`
 }
 
 type Exporter struct {
@@ -273,7 +282,10 @@ func Default() File {
 			},
 		},
 		Agents: Agents{Attributes: []string{"agent.name", "service.name"}},
-		Policy: Policy{KeepThreshold: 0.5, RandomFloor: 0.02},
+		Policy: Policy{KeepThreshold: 0.5, RandomFloor: 0.02,
+			// Chosen on the benchmark for precision at production failure
+			// rates; see bench/README.md.
+			Alert: Alert{Agree: 2, AgreeThreshold: 0.8, KeepRules: true}},
 		Exporters: []Exporter{{
 			Name:               "phoenix",
 			Endpoint:           "http://localhost:6006/v1/traces",

@@ -102,6 +102,12 @@ func (f File) engine(sec secrets, manifests map[string]*Manifest) *Engine {
 		Policy: pipeline.PolicyConfig{
 			KeepThreshold: pipeline.Probability(f.Policy.KeepThreshold),
 			RandomFloor:   pipeline.Probability(f.Policy.RandomFloor),
+			Alert: pipeline.AlertConfig{
+				Agree:          f.Policy.Alert.Agree,
+				AgreeThreshold: pipeline.Probability(f.Policy.Alert.AgreeThreshold),
+				Severity:       pipeline.Probability(f.Policy.Alert.Severity),
+				KeepRules:      f.Policy.Alert.KeepRules,
+			},
 		},
 		Metrics: metrics.Config{
 			Endpoint:           f.Observability.Metrics.Endpoint,
@@ -224,6 +230,10 @@ func (f File) summary(m *Manifest) []any {
 		"decision_question", f.Scorer.DecisionQuestion,
 		"keep_threshold", f.Policy.KeepThreshold,
 		"random_floor", f.Policy.RandomFloor,
+		"alert_agree", f.Policy.Alert.Agree,
+		"alert_agree_threshold", f.Policy.Alert.AgreeThreshold,
+		"alert_severity", f.Policy.Alert.Severity,
+		"alert_keep_rules", f.Policy.Alert.KeepRules,
 		"exporters", exporters,
 	}
 }

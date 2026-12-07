@@ -126,3 +126,68 @@ def test_review_precision_resamples_tasks_and_compares_a_baseline():
     assert at["precision"] == 1.0
     assert at["vs_baseline"]["gain"] > 0 and at["vs_baseline"]["ci95"][0] >= 0
     assert 0 <= at["vs_baseline"]["not_better"] < 1
+
+
+def test_resample_at_rate_hits_the_rate_and_keeps_task_runs_together():
+    import numpy as np
+    ya = np.array([1] * 30 + [0] * 70)
+    by_task = metrics.task_index(ya, [str(i // 10) for i in range(100)])
+    assert len(by_task) == 10 and all(len(t) == 10 for t in by_task)
+    rng = np.random.default_rng(0)
+    for _, idx in metrics.resample_at_rate(ya, by_task, 0.1, 20, rng):
+        assert abs(ya[idx].mean() - 0.1) < 0.02
+    own = list(metrics.resample_at_rate(ya, by_task, None, 5, np.random.default_rng(0)))
+    assert all(len(idx) == 100 for _, idx in own)  # every task drawn holds 10 runs
+
+
+def test_alert_metrics_counts_per_thousand():
+    # 100 runs, 20 failed. Severity 0.9 on 10 failures and 5 successes,
+    # 0.6 on the other 10 failures and 15 successes, 0.1 on the rest.
+    y = [1] * 10 + [0] * 5 + [1] * 10 + [0] * 15 + [0] * 60
+    s = [0.9] * 15 + [0.6] * 25 + [0.1] * 60
+    out = metrics.alert_metrics(y, s, [0.5, 0.8], [0.6, 0.95], [], seeds=1, seed=0, groups=list(map(str, range(100))))
+    # With one run per task and one draw, "own" resamples runs: check the
+    # identity, not exact counts.
+    own = metrics.alert_metrics(y, s, [0.5, 0.8], [0.6], [], seeds=50, seed=0)["operating_points"]["own"]
+    hi, lo = own[1], own[0]
+    assert hi["threshold"] == 0.8 and lo["threshold"] == 0.5
+    assert hi["precision"] == pytest.approx(10 / 15, abs=0.08)
+    assert lo["precision"] == pytest.approx(20 / 40, abs=0.08)
+    assert hi["alerts_per_1k"] == pytest.approx(150, abs=40) and lo["alerts_per_1k"] == pytest.approx(400, abs=60)
+    for p in (hi, lo):
+        assert p["real_per_1k"] + p["noise_per_1k"] == pytest.approx(p["alerts_per_1k"])
+    assert out["thresholds"] == [0.5, 0.8]
+
+
+def test_alert_metrics_precision_floor_and_unreachable():
+    y = [1] * 10 + [0] * 5 + [1] * 10 + [0] * 15 + [0] * 60
+    s = [0.9] * 15 + [0.6] * 25 + [0.1] * 60
+    r = metrics.alert_metrics(y, s, [0.5, 0.8], [0.6, 0.95], [], seeds=50, seed=0)["recall_at_precision"]["own"]
+    # 0.8 gives about 67% precision and half the failures; 0.5 about 50%.
+    assert r["0.6"]["reachable"] > 0.5
+    assert r["0.6"]["when_reached"]["recall"] == pytest.approx(0.5, abs=0.15)
+    assert r["0.6"]["threshold_median"] == 0.8
+    assert r["0.95"]["reachable"] == 0 and r["0.95"]["when_reached"] is None and r["0.95"]["recall"] == 0
+
+
+def test_alert_metrics_shipped_decisions_and_single_class():
+    y = [1, 1, 0, 0] * 25
+    s = [0.9, 0.2, 0.8, 0.1] * 25
+    pred = [1, 0, 0, 0] * 25  # a perfect keep decision for half the failures
+    out = metrics.alert_metrics(y, s, [0.5], [], [0.1], seeds=20, seed=0, pred=pred)
+    assert out["shipped"]["0.1"]["precision"] == 1.0 and out["shipped"]["0.1"]["noise_per_1k"] == 0
+    assert out["shipped"]["0.1"]["recall"] == pytest.approx(0.5, abs=0.15)
+    # Severity >= 0.5 alerts on every failure ranked 0.9 and every success ranked 0.8.
+    assert out["operating_points"]["0.1"][0]["precision"] == pytest.approx(0.1 * 0.5 / (0.1 * 0.5 + 0.9 * 0.5), abs=0.05)
+    assert metrics.alert_metrics([0, 0], [0.1, 0.9], [0.5], [0.5], [0.1], 5, 0)["operating_points"] == {}
+
+
+def test_flag_precision_marginal_runs():
+    y = [1, 1, 0, 0, 1, 0]
+    flags = [["a", "b"], ["a"], ["a"], ["b"], ["b"], []]
+    out = metrics.flag_precision(y, flags, [], seeds=30, seed=0)
+    # a alone flagged runs 1 (failed) and 2 (ok); b alone runs 3 (ok) and 4 (failed).
+    assert out["a"]["marginal"]["runs"] == 2 and out["a"]["marginal"]["failed"] == 1
+    assert out["b"]["marginal"]["precision"] == 0.5
+    assert out["a"]["at_rate"]["own"]["precision"] == pytest.approx(2 / 3, abs=0.2)
+    assert set(out["a"]["marginal"]["at_rate"]) == {"own"}
