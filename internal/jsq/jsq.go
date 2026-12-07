@@ -31,6 +31,9 @@ const (
 	HeaderDeliveries     = "Tailwise-Deliveries"
 	HeaderSourceStream   = "Tailwise-Source-Stream"
 	HeaderSourceSequence = "Tailwise-Source-Sequence"
+	// HeaderTenant names the tenant whose config processes the message. Absent
+	// means the default tenant. A dead letter keeps it.
+	HeaderTenant = "Tailwise-Tenant"
 )
 
 const (
@@ -81,6 +84,8 @@ type Delivery struct {
 	TraceID  string
 	Attempt  int
 	Sequence uint64
+	// Header is the message's headers, never nil.
+	Header nats.Header
 }
 
 // Handler processes one message. Returning nil acknowledges it.
@@ -137,8 +142,19 @@ func New[T any](ctx context.Context, conn *common.Conn, cfg Config, decode func(
 }
 
 func (q *Queue[T]) Publish(ctx context.Context, traceID string, data []byte, opts ...jetstream.PublishOpt) error {
+	return q.PublishWithHeader(ctx, traceID, data, nil, opts...)
+}
+
+// PublishWithHeader is Publish with headers of the caller's own besides the
+// trace ID.
+func (q *Queue[T]) PublishWithHeader(ctx context.Context, traceID string, data []byte, header nats.Header, opts ...jetstream.PublishOpt) error {
 	msg := nats.NewMsg(q.cfg.Subject)
 	msg.Data = data
+	for k, vs := range header {
+		for _, v := range vs {
+			msg.Header.Add(k, v)
+		}
+	}
 	msg.Header.Set(HeaderTraceID, traceID)
 	ctx, cancel := context.WithTimeout(ctx, publishTimeout)
 	defer cancel()
@@ -191,7 +207,11 @@ func (q *Queue[T]) Start(n int, h Handler[T]) *Workers {
 }
 
 func (q *Queue[T]) handle(p *common.Pool, msg jetstream.Msg, h Handler[T]) {
-	d := &Delivery{TraceID: msg.Headers().Get(HeaderTraceID), Attempt: 1}
+	header := msg.Headers()
+	if header == nil {
+		header = nats.Header{}
+	}
+	d := &Delivery{TraceID: header.Get(HeaderTraceID), Attempt: 1, Header: header}
 	if meta, err := msg.Metadata(); err == nil {
 		d.Attempt, d.Sequence = int(meta.NumDelivered), meta.Sequence.Stream
 	}
@@ -228,6 +248,9 @@ func (q *Queue[T]) deadLetter(msg jetstream.Msg, d *Delivery, reason string, cau
 	dead.Data = msg.Data()
 	for k, v := range q.cfg.DeadHeaders {
 		dead.Header.Set(k, v)
+	}
+	if tenant := d.Header.Get(HeaderTenant); tenant != "" {
+		dead.Header.Set(HeaderTenant, tenant)
 	}
 	dead.Header.Set(HeaderTraceID, d.TraceID)
 	dead.Header.Set(HeaderDeadReason, reason)

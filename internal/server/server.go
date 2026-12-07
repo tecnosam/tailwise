@@ -25,8 +25,11 @@ const (
 )
 
 type Options struct {
-	Engine   *pipeline.Engine
-	Queue    pipeline.Publisher
+	Engine *pipeline.Engine
+	Queue  pipeline.Publisher
+	// Tenants resolves the X-Tailwise-Key header of each trace request to its
+	// tenant; nil puts every trace in the default tenant.
+	Tenants  otlp.Resolver
 	Reporter observe.Reporter
 	Metrics  common.RequestMetrics
 	// MaxBodyBytes 0 means 8 MiB.
@@ -83,14 +86,53 @@ func (s *Server) handleScore(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	// The response does not wait for the export: the export workers send the
-	// trace moments later.
-	writeJSON(w, http.StatusOK, resultOf(s.opts.Engine.Process(r.Context(), t)))
+	s.score(w, r, t)
+}
+
+// The response does not wait for the export: the export workers send the
+// trace moments later.
+func (s *Server) score(w http.ResponseWriter, r *http.Request, t trace.Trace) {
+	out, err := s.opts.Engine.ProcessSync(r.Context(), t)
+	if err != nil {
+		if fault.Retryable(err) {
+			w.Header().Set("Retry-After", retryAfterSeconds)
+			writeError(w, http.StatusServiceUnavailable, "configuration unavailable, retry later")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	writeJSON(w, http.StatusOK, resultOf(out))
+}
+
+// tenant resolves the request's credential. On failure it writes the
+// response itself: 401 with nothing that says whether the tenant exists, or
+// 503 when the provider could not answer.
+func (s *Server) tenant(w http.ResponseWriter, r *http.Request) (trace.TenantID, bool) {
+	if s.opts.Tenants == nil {
+		return "", true
+	}
+	id, err := s.opts.Tenants.Resolve(r.Context(), r.Header.Get(otlp.CredentialHeader))
+	if err == nil {
+		return id, true
+	}
+	if fault.Retryable(err) {
+		s.opts.Reporter.Report(r.Context(), fault.New(fault.KindOf(err), fault.Server, "resolve tenant, refused request", err))
+		w.Header().Set("Retry-After", retryAfterSeconds)
+		writeError(w, http.StatusServiceUnavailable, "unavailable, retry later")
+		return "", false
+	}
+	writeError(w, http.StatusUnauthorized, "unauthorized")
+	return "", false
 }
 
 // handleScoreOTLP scores one trace sent as OTLP spans, the way the receivers'
 // assemblers would build it, without the queue or the wait for late spans.
 func (s *Server) handleScoreOTLP(w http.ResponseWriter, r *http.Request) {
+	tenant, ok := s.tenant(w, r)
+	if !ok {
+		return
+	}
 	export, _, code, err := otlp.ReadExport(w, r)
 	if err != nil {
 		writeError(w, code, err.Error())
@@ -111,7 +153,8 @@ func (s *Server) handleScoreOTLP(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusUnprocessableEntity, err.Error())
 			return
 		}
-		writeJSON(w, http.StatusOK, resultOf(s.opts.Engine.Process(r.Context(), t)))
+		t.Tenant = tenant
+		s.score(w, r, t)
 	}
 }
 
@@ -139,8 +182,13 @@ func (s *Server) notReady(ctx context.Context) string {
 	return ""
 }
 
-// readTrace writes the error response itself on failure.
+// readTrace resolves the tenant, then reads the trace. It writes the error
+// response itself on failure.
 func (s *Server) readTrace(w http.ResponseWriter, r *http.Request) (trace.Trace, bool) {
+	tenant, ok := s.tenant(w, r)
+	if !ok {
+		return trace.Trace{}, false
+	}
 	t, err := trace.Decode(http.MaxBytesReader(w, r.Body, s.opts.MaxBodyBytes))
 	if err != nil {
 		writeDecodeError(w, err)
@@ -149,7 +197,8 @@ func (s *Server) readTrace(w http.ResponseWriter, r *http.Request) (trace.Trace,
 	if t.TraceID == "" {
 		t.TraceID = trace.NewID()
 	}
-	t.OTLP = nil // spans come in through the OTLP receivers, not this API
+	t.OTLP = nil      // spans come in through the OTLP receivers, not this API
+	t.Tenant = tenant // never what the body says
 	return t, true
 }
 

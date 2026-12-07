@@ -84,11 +84,15 @@ type Decision struct {
 func (d Decision) Ranked() bool { return d.Scored || d.Rule == RuleKeepRule }
 
 type Record struct {
-	Trace    trace.Trace
-	Agent    AgentLabel
-	Decision Decision
-	Model    ModelName
-	Latency  time.Duration
+	Trace trace.Trace
+	// Tenant is the tenant whose config decided the trace, and ConfigVersion
+	// that config's version (0 when unknown).
+	Tenant        TenantLabel
+	ConfigVersion int64
+	Agent         AgentLabel
+	Decision      Decision
+	Model         ModelName
+	Latency       time.Duration
 	// Answers are the model's yes/no answers, none on fallback.
 	Answers map[string]Probability
 	// Flags names the checks whose answer reached their threshold, in

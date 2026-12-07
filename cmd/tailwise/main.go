@@ -23,8 +23,8 @@ import (
 	"github.com/tecnosam/tailwise/internal/otlp"
 	"github.com/tecnosam/tailwise/internal/pipeline"
 	"github.com/tecnosam/tailwise/internal/queue"
-	"github.com/tecnosam/tailwise/internal/scorer"
 	"github.com/tecnosam/tailwise/internal/server"
+	"github.com/tecnosam/tailwise/internal/tenant"
 	"github.com/tecnosam/tailwise/internal/trace"
 )
 
@@ -107,7 +107,8 @@ type app struct {
 	reporter   *observe.Pipeline
 	broker     *broker.Broker
 	queue      queue.AbstractBroker
-	exporter   *export.Dispatcher
+	tenants    *tenant.FileProvider
+	registry   *tenant.Registry
 	engine     *pipeline.Engine
 	workers    queue.Stopper
 	receiver   *otlp.Receiver
@@ -117,7 +118,7 @@ type app struct {
 
 func (a *app) start(ctx context.Context) error {
 	steps := []func(context.Context) error{
-		a.startMetrics, a.startReporter, a.startBroker, a.startQueue, a.startExporter,
+		a.startMetrics, a.startReporter, a.startBroker, a.startQueue, a.startTenants,
 		a.startEngine, a.startWorkers, a.startOTLP, a.startHTTP, a.observeQueues,
 	}
 	for _, step := range steps {
@@ -158,34 +159,35 @@ func (a *app) startQueue(ctx context.Context) error {
 	return err
 }
 
-// startExporter comes after startQueue, which waits for JetStream to be up.
-func (a *app) startExporter(ctx context.Context) error {
+// startTenants serves the config file as the one tenant, default, and builds
+// its models and exporters now, so a bad config still fails start-up. It
+// comes after startQueue, which waits for JetStream to be up.
+func (a *app) startTenants(ctx context.Context) error {
 	otlpbackend.ReportErrors(a.reporter)
-	exporter, err := export.NewDispatcher(ctx, export.DispatcherConfig{
-		Backends:   a.cfg.Exporters,
+	a.tenants = tenant.NewFileProvider(a.cfg.Tenant())
+	registry, err := tenant.NewRegistry(tenant.RegistryConfig{
+		Provider:   a.tenants,
 		NewBackend: otlpbackend.Build,
-		NewQueue:   a.broker.ExportQueues(a.cfg.ExportStreams),
+		NewQueue:   func(id tenant.ID) export.QueueFunc { return a.broker.ExportQueues(a.cfg.TenantExportStreams(id)) },
 		Reporter:   a.reporter,
 		Metrics:    a.metrics,
 	})
-	a.exporter = exporter
-	return err
-}
-
-func (a *app) observeQueues(context.Context) error {
-	queues := append([]metrics.QueueDepth{{Queue: "traces", Depth: a.queue.Depth}}, a.exporter.Depths()...)
-	return a.metrics.ObserveQueues(queues...)
-}
-
-func (a *app) startEngine(context.Context) error {
-	models, err := scorer.BuildRouter(a.cfg.Models)
 	if err != nil {
 		return err
 	}
+	a.registry = registry
+	return registry.Load(ctx, tenant.Default)
+}
+
+func (a *app) observeQueues(context.Context) error {
+	return a.metrics.ObserveQueuesFunc(func() []metrics.QueueDepth {
+		return append([]metrics.QueueDepth{{Queue: "traces", Depth: a.queue.Depth}}, a.registry.Depths()...)
+	})
+}
+
+func (a *app) startEngine(context.Context) error {
 	a.engine = pipeline.NewEngine(pipeline.Deps{
-		Models:   models,
-		Policy:   pipeline.NewPolicy(a.cfg.Policy, nil),
-		Exporter: a.exporter,
+		Tenants:  a.registry,
 		Reporter: a.reporter,
 		Metrics:  a.metrics,
 		Logger:   a.logger,
@@ -205,7 +207,7 @@ func (a *app) startOTLP(context.Context) error {
 	if !a.cfg.OTLP.Enabled() {
 		return nil
 	}
-	a.receiver = otlp.NewReceiver(otlp.ReceiverConfig{Sink: a.queue, Reporter: a.reporter, Metrics: a.metrics})
+	a.receiver = otlp.NewReceiver(otlp.ReceiverConfig{Sink: a.queue, Tenants: a.tenants, Reporter: a.reporter, Metrics: a.metrics})
 	if err := a.receiver.Start(a.cfg.OTLP.GRPCAddr, a.cfg.OTLP.HTTPAddr); err != nil {
 		a.receiver = nil
 		return explainAddrInUse(err)
@@ -224,7 +226,7 @@ func explainAddrInUse(err error) error {
 }
 
 func (a *app) startHTTP(context.Context) error {
-	srv := server.New(server.Options{Engine: a.engine, Queue: a.queue, Reporter: a.reporter, Metrics: a.metrics,
+	srv := server.New(server.Options{Engine: a.engine, Queue: a.queue, Tenants: a.tenants, Reporter: a.reporter, Metrics: a.metrics,
 		Assembler: otlp.Assembler{AgentAttributes: a.cfg.OTLP.AgentAttributes}})
 	a.http = &http.Server{
 		Addr:              a.cfg.Server.Addr,
@@ -305,9 +307,9 @@ func (a *app) flushExporter() error {
 	defer cancel()
 	var drain error
 	if a.broker.Ephemeral() {
-		drain = wrapStop("send queued exports", a.exporter.Flush(ctx))
+		drain = wrapStop("send queued exports", a.registry.Flush(ctx))
 	}
-	return errors.Join(drain, wrapStop("flush exporter", a.exporter.Shutdown(ctx)))
+	return errors.Join(drain, wrapStop("flush exporter", a.registry.Shutdown(ctx)))
 }
 
 func (a *app) flushMetrics() error {
@@ -324,8 +326,8 @@ func (a *app) abort() {
 	if a.workers != nil {
 		_ = a.workers.Stop(ctx)
 	}
-	if a.exporter != nil {
-		_ = a.exporter.Shutdown(context.Background())
+	if a.registry != nil {
+		_ = a.registry.Shutdown(context.Background())
 	}
 	if a.metrics != nil {
 		_ = a.metrics.Shutdown(ctx)

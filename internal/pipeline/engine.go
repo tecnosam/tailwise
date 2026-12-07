@@ -15,6 +15,10 @@ import (
 )
 
 type Deps struct {
+	// Tenants gives each trace its tenant's models, policy and exporter. Nil
+	// uses Models, Policy and Exporter for every trace, as the default tenant.
+	Tenants Runtimes
+
 	Models   ModelRouter
 	Policy   *Policy
 	Exporter Exporter
@@ -26,7 +30,8 @@ type Deps struct {
 // Engine runs one trace through route, slice, score, decide and
 // export.
 type Engine struct {
-	deps Deps
+	deps    Deps
+	tenants Runtimes
 }
 
 func NewEngine(deps Deps) *Engine {
@@ -39,14 +44,25 @@ func NewEngine(deps Deps) *Engine {
 	if deps.Logger == nil {
 		deps.Logger = slog.Default()
 	}
-	return &Engine{deps: deps}
+	e := &Engine{deps: deps, tenants: deps.Tenants}
+	if e.tenants == nil {
+		e.tenants = single{&Runtime{Tenant: trace.DefaultTenant, Models: deps.Models, Policy: deps.Policy, Exporter: deps.Exporter}}
+	}
+	return e
 }
 
 // Process always decides: if the model cannot score the trace, the policy's
-// fallback does.
+// fallback does. Only a trace whose tenant's config cannot be loaded gets a
+// zero Outcome; ProcessSync tells the two apart.
 func (e *Engine) Process(ctx context.Context, t trace.Trace) Outcome {
 	out, _ := e.run(ctx, t, false)
 	return out
+}
+
+// ProcessSync is Process for a caller that must know when the trace's tenant
+// had no config to decide it with.
+func (e *Engine) ProcessSync(ctx context.Context, t trace.Trace) (Outcome, error) {
+	return e.run(ctx, t, false)
 }
 
 // ProcessQueued returns a system error without deciding, so the queue can
@@ -56,24 +72,39 @@ func (e *Engine) ProcessQueued(ctx context.Context, t trace.Trace) (Outcome, err
 	return e.run(ctx, t, true)
 }
 
+// Ready checks the default tenant's default model.
 func (e *Engine) Ready(ctx context.Context) error {
-	return e.deps.Models.Ready(ctx)
+	rt, release, err := e.tenants.Acquire(ctx, trace.DefaultTenant)
+	if err != nil {
+		return err
+	}
+	defer release()
+	return rt.Models.Ready(ctx)
 }
 
 func (e *Engine) run(ctx context.Context, t trace.Trace, deferSystemErrors bool) (Outcome, error) {
 	start := time.Now()
-	record, err := e.decide(ctx, t, start, deferSystemErrors)
+	rt, release, err := e.tenants.Acquire(ctx, t.Tenant.OrDefault())
+	if err != nil {
+		e.deps.Reporter.Report(ctx, fault.New(fault.KindOf(err), fault.Pipeline, "load tenant config", err).
+			WithTrace(t.TraceID).With("tenant", string(t.Tenant.OrDefault())))
+		return Outcome{}, err
+	}
+	defer release()
+	record, err := e.decide(ctx, rt, t, start, deferSystemErrors)
 	if err != nil {
 		return Outcome{}, err
 	}
-	out := Outcome{Record: record, Exported: e.deps.Exporter.Export(ctx, record), Duration: time.Since(start)}
+	record.Tenant, record.ConfigVersion = TenantLabel(rt.Tenant.OrDefault()), rt.Version
+	out := Outcome{Record: record, Exported: rt.Exporter.Export(ctx, record), Duration: time.Since(start)}
 	e.deps.Metrics.TraceDecided(ctx, record)
 	e.logDecision(out)
 	return out, nil
 }
 
-func (e *Engine) decide(ctx context.Context, t trace.Trace, start time.Time, deferSystemErrors bool) (Record, error) {
-	model := e.deps.Models.Route(t.Agent)
+func (e *Engine) decide(ctx context.Context, rt *Runtime, t trace.Trace, start time.Time, deferSystemErrors bool) (Record, error) {
+	model := rt.Models.Route(t.Agent)
+	tenant := TenantLabel(rt.Tenant.OrDefault())
 	var verdicts []RuleResult
 	if model.Rules != nil {
 		verdicts = model.Rules.Check(t)
@@ -81,7 +112,7 @@ func (e *Engine) decide(ctx context.Context, t trace.Trace, start time.Time, def
 	// A keep rule is certain, so the model is not asked.
 	if r, ok := firstKeep(verdicts); ok {
 		rec := keptByRule(t, model, r, verdicts)
-		rec.Decision.Alert, rec.Decision.AlertBy = e.deps.Policy.Alert(rec.Decision, nil)
+		rec.Decision.Alert, rec.Decision.AlertBy = rt.Policy.Alert(rec.Decision, nil)
 		return rec, nil
 	}
 	state, trimmed := buildState(t, model)
@@ -91,15 +122,15 @@ func (e *Engine) decide(ctx context.Context, t trace.Trace, start time.Time, def
 		findings, err = e.checkActions(ctx, t, model, deferSystemErrors)
 		findings.apply(&score, hasAction(t, model.Actions))
 	}
-	e.deps.Metrics.ScoreFinished(ctx, ScoreResult{Agent: model.Agent, Model: model.Name, Duration: time.Since(start), Err: err})
+	e.deps.Metrics.ScoreFinished(ctx, ScoreResult{Tenant: tenant, Agent: model.Agent, Model: model.Name, Duration: time.Since(start), Err: err})
 	var rec Record
 	switch {
 	case err == nil:
-		rec = e.scored(t, model, score, findings, verdicts)
+		rec = scored(rt.Policy, t, model, score, findings, verdicts)
 	case deferSystemErrors && isSystemError(err):
 		return Record{}, err
 	default:
-		rec = e.fallback(ctx, t, model, err, time.Since(start))
+		rec = e.fallback(ctx, rt.Policy, t, model, err, time.Since(start))
 	}
 	rec.Trimmed = trimmed
 	rec.Rules = fired(verdicts)
@@ -169,8 +200,8 @@ func hasAction(t trace.Trace, a *Actions) bool {
 	return false
 }
 
-func (e *Engine) scored(t trace.Trace, model Model, score Score, findings actionFindings, verdicts []RuleResult) Record {
-	d, flags := e.deps.Policy.DecideChecks(score.P, model.Checks, score.Deciding, signals(verdicts)...)
+func scored(policy *Policy, t trace.Trace, model Model, score Score, findings actionFindings, verdicts []RuleResult) Record {
+	d, flags := policy.DecideChecks(score.P, model.Checks, score.Deciding, signals(verdicts)...)
 	d.Cause, d.Reason = score.Cause, score.Explanation
 	// The decision question's reason explains it best; when only an action
 	// check kept the trace, say what that check found instead.
@@ -180,7 +211,7 @@ func (e *Engine) scored(t trace.Trace, model Model, score Score, findings action
 	if d.Reason == "" {
 		d.Reason = probabilityReason(score.P)
 	}
-	d.Alert, d.AlertBy = e.deps.Policy.Alert(d, score.Answers)
+	d.Alert, d.AlertBy = policy.Alert(d, score.Answers)
 	return Record{Trace: t, Agent: model.Agent, Decision: d, Model: score.Model, Latency: score.Latency,
 		Answers: score.Answers, Flags: flags, InputTokens: score.InputTokens}
 }
@@ -194,10 +225,10 @@ func probabilityReason(p Probability) string {
 	return fmt.Sprintf("The model judged the final answer likely right (%d%% likely to be wrong).", pct)
 }
 
-func (e *Engine) fallback(ctx context.Context, t trace.Trace, model Model, cause error, elapsed time.Duration) Record {
+func (e *Engine) fallback(ctx context.Context, policy *Policy, t trace.Trace, model Model, cause error, elapsed time.Duration) Record {
 	e.deps.Reporter.Report(ctx, fault.New(fault.KindOf(cause), fault.Pipeline, "score trace, falling back to a random decision", cause).
 		WithTrace(t.TraceID).With("agent", model.Agent).With("model", model.Name))
-	d := e.deps.Policy.Fallback()
+	d := policy.Fallback()
 	d.Reason = "The model could not score this trace, so it was dropped at random."
 	if d.Keep {
 		d.Reason = "The model could not score this trace, so it was kept at random for review."
@@ -219,6 +250,8 @@ func (e *Engine) logDecision(out Outcome) {
 	rec, d := out.Record, out.Record.Decision
 	attrs := []any{
 		"trace_id", rec.Trace.TraceID,
+		"tenant", rec.Tenant,
+		"config_version", rec.ConfigVersion,
 		"agent", rec.Agent,
 		"decision", d.Label(),
 		"rule", d.Rule,

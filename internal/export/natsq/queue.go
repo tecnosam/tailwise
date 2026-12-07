@@ -42,6 +42,9 @@ type Streams struct {
 	DLQSubject string
 	DLQMaxAge  time.Duration
 	PollWait   time.Duration
+	// Tenant is set on the dead letters of a tenant other than the default
+	// one, which share DLQStream with it.
+	Tenant string
 }
 
 // Names that map to the same stream clash.
@@ -77,7 +80,7 @@ func Open(ctx context.Context, conn *common.Conn, s Streams, cfg export.QueueCon
 		RetryOp:             "export trace, will retry",
 		DeadLetterOp:        "export trace, dead-lettered",
 		Attrs:               map[string]any{"exporter": cfg.Name},
-		DeadHeaders:         map[string]string{HeaderExporter: cfg.Name},
+		DeadHeaders:         deadHeaders(s.Tenant, cfg.Name),
 		Reporter:            cfg.Reporter,
 	}, decodeRecord)
 	if err != nil {
@@ -88,6 +91,14 @@ func Open(ctx context.Context, conn *common.Conn, s Streams, cfg export.QueueCon
 		return cfg.Send(ctx, rec)
 	})
 	return q, nil
+}
+
+func deadHeaders(tenant, exporter string) map[string]string {
+	h := map[string]string{HeaderExporter: exporter}
+	if tenant != "" {
+		h[jsq.HeaderTenant] = tenant
+	}
+	return h
 }
 
 type natsQueue struct {
@@ -126,6 +137,11 @@ type recordMessage struct {
 	Severity  float64     `json:"severity,omitempty"`
 	Model     string      `json:"model"`
 	LatencyNS int64       `json:"latency_ns"`
+	Alert     bool        `json:"alert,omitempty"`
+	AlertBy   string      `json:"alert_by,omitempty"`
+
+	Tenant        string `json:"tenant,omitempty"`
+	ConfigVersion int64  `json:"config_version,omitempty"`
 
 	Answers map[string]pipeline.Probability `json:"answers,omitempty"`
 	Flags   []string                        `json:"flags,omitempty"`
@@ -146,7 +162,8 @@ func encodeRecord(rec pipeline.Record, maxPayload int) ([]byte, error) {
 	m := recordMessage{
 		Trace: rec.Trace, Agent: string(rec.Agent), Keep: d.Keep, Scored: d.Scored, PKeep: float64(d.PKeep),
 		Rule: string(d.Rule), Reason: d.Reason, Cause: d.Cause, Severity: d.Severity, Model: string(rec.Model), LatencyNS: int64(rec.Latency),
-		Answers: rec.Answers, Flags: rec.Flags,
+		Answers: rec.Answers, Flags: rec.Flags, Alert: d.Alert, AlertBy: string(d.AlertBy),
+		Tenant: string(rec.Tenant), ConfigVersion: rec.ConfigVersion,
 	}
 	for _, r := range rec.Rules {
 		m.Rules = append(m.Rules, ruleMessage{Name: r.Name, Keep: r.Keep, Reason: r.Reason})
@@ -169,11 +186,14 @@ func decodeRecord(data []byte) (pipeline.Record, error) {
 		fired = append(fired, pipeline.RuleResult{Name: r.Name, Keep: r.Keep, Fired: true, Reason: r.Reason})
 	}
 	return pipeline.Record{
-		Trace: m.Trace,
-		Agent: pipeline.AgentLabel(m.Agent),
+		Trace:         m.Trace,
+		Tenant:        pipeline.TenantLabel(m.Tenant),
+		ConfigVersion: m.ConfigVersion,
+		Agent:         pipeline.AgentLabel(m.Agent),
 		Decision: pipeline.Decision{
 			Keep: m.Keep, Scored: m.Scored, PKeep: pipeline.Probability(m.PKeep),
 			Rule: pipeline.Rule(m.Rule), Reason: m.Reason, Cause: m.Cause, Severity: m.Severity,
+			Alert: m.Alert, AlertBy: pipeline.AlertBy(m.AlertBy),
 		},
 		Model:   pipeline.ModelName(m.Model),
 		Latency: time.Duration(m.LatencyNS),

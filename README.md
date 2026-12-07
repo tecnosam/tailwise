@@ -986,11 +986,27 @@ default, `tailwise`:
 | One marker per trace awaiting assembly | `TAILWISE_PENDING` | `tailwise.pending.<trace id>` |
 | Each exporter's queue | `TAILWISE_EXPORTS_<NAME>` | `tailwise.exports.<name>` |
 | Exports given up on | `TAILWISE_EXPORTS_DLQ` | `tailwise.exports_dlq` |
+| Each exporter's queue, for a tenant other than `default` | `TAILWISE_<TENANT>_EXPORTS_<NAME>` | `tailwise.<tenant>.exports.<name>` |
 
 The workers pull from the consumer `tailwise-workers`, and each exporter's
-workers from `tailwise-workers-export`. Engines with the same prefix share
-the work, so give each deployment on one NATS server its own prefix, for
-example `staging`.
+workers from `tailwise-workers-export-<name>`. Engines with the same prefix
+share the work, so give each deployment on one NATS server its own prefix,
+for example `staging`.
+
+The open-source engine runs one tenant, `default`, whose names are the ones
+above, unchanged from before [tenancy](#tenancy). A multi-tenant host puts
+each other tenant's export queues in a stream of their own, with the tenant's
+ID before `EXPORTS` and the consumer `tailwise-<tenant>-workers-export-<name>`,
+so two tenants with an exporter of the same name never share a queue. A
+tenant ID is lowercase letters, digits and `-`, and never `exports`, `traces`,
+`spans` or `pending`, so these names cannot run into another tenant's or the
+default tenant's. Every tenant's given-up exports go to `TAILWISE_EXPORTS_DLQ`,
+with a `Tailwise-Tenant` header.
+
+Traces and spans waiting in the queue carry their tenant in a
+`Tailwise-Tenant` header, which is absent for the default tenant. A message
+without one is the default tenant's, so traces queued by an earlier version
+process after an upgrade.
 
 ### NATS in production
 
@@ -1168,6 +1184,7 @@ Root span attributes:
 | `eval.cause` | string | both | The model's short name for the reason, e.g. `contradicts_evidence`; omitted when it gave none |
 | `eval.model` | string | both | The scorer model that decided |
 | `eval.latency_ms` | double | both | Scoring time in milliseconds |
+| `eval.config_version` | int | both | The version of the tenant config that decided it: `1` on the open-source engine, which reads its config once. See [Tenancy](#tenancy) |
 | `eval.p_keep` | double | both | The highest answer among the questions that decide; omitted on a fallback keep |
 | `eval.flags` | string | both | The deciding questions that reached their threshold, comma-separated in priority order, e.g. `answer_wrong,unsupported_answer`; omitted when none did |
 | `eval.severity` | double | both | The deciding questions' average answer with the signal rules, the review order; 1 for a keep rule; omitted on fallback |
@@ -1217,11 +1234,16 @@ observability:
 | --- | --- | --- | --- |
 | `http.server.request.duration` | histogram (s) | `tailwise.server` (`api`, `otlp`), `http.request.method`, `http.route`, `http.response.status_code` | JSON API and OTLP/HTTP requests |
 | `rpc.server.call.duration` | histogram (s) | `tailwise.server`, `rpc.system`, `rpc.method`, `rpc.grpc.status_code` | OTLP/gRPC calls |
-| `tailwise.scorer.duration` | histogram (s) | `tailwise.agent`, `tailwise.model` | Model calls, retries included |
-| `tailwise.export.duration` | histogram (s) | `tailwise.exporter` | Sends to a trace back end |
-| `tailwise.decisions` | counter | `tailwise.agent`, `tailwise.model`, `tailwise.decision`, `tailwise.rule`, `tailwise.alert`, `tailwise.cause` | Decided traces, so also what kinds of failure the model finds, and how many alert |
+| `tailwise.scorer.duration` | histogram (s) | `tailwise.tenant`, `tailwise.agent`, `tailwise.model` | Model calls, retries included |
+| `tailwise.export.duration` | histogram (s) | `tailwise.tenant`, `tailwise.exporter` | Sends to a trace back end |
+| `tailwise.decisions` | counter | `tailwise.tenant`, `tailwise.agent`, `tailwise.model`, `tailwise.decision`, `tailwise.rule`, `tailwise.alert`, `tailwise.cause` | Decided traces, so also what kinds of failure the model finds, and how many alert |
 | `tailwise.errors` | counter | `tailwise.component`, `error.type` | Errors reported to the error sinks |
-| `tailwise.queue.depth` | gauge | `tailwise.queue` (`traces`, `export:<exporter>`) | Traces waiting: to be scored, or to be sent to a back end. On a shared NATS every pod reports the shared count; on embedded NATS, its own |
+| `tailwise.queue.depth` | gauge | `tailwise.queue` (`traces`, `export:<exporter>`, or `export:<tenant>/<exporter>` for a tenant other than `default`) | Traces waiting: to be scored, or to be sent to a back end. On a shared NATS every pod reports the shared count; on embedded NATS, its own |
+
+`tailwise.tenant` is `default` on the open-source engine. On a multi-tenant
+host it is the ID of a tenant the host's provider knows: a request with a
+credential no tenant has is refused before anything is recorded, so it is
+bounded too.
 
 `tailwise.agent` is bounded: an agent with its own model under
 `agents.models` appears by name, a trace naming any other agent as `other`,
@@ -1262,6 +1284,42 @@ Before a rollout, `tailwise -check -config my-config.yaml` (or plain
 `tailwise -check` for the built-in defaults) loads and validates the
 configuration and its manifests, checks the secrets it names are set, prints
 any warnings, and exits: 0 if valid, 1 with the problems if not.
+
+## Tenancy
+
+The engine processes each trace with its tenant's config: its models
+(`scorer`, `agents.models`), manifests, rules, `policy` (alert settings
+included) and `exporters`. The open-source engine runs one tenant,
+`default`, which is the config file. Every request is the default tenant's,
+with or without a key, so nothing about running it changes.
+
+Everything else is shared by all tenants: `server`, `otlp`, `queue` and its
+broker, `observability`, and the worker count.
+
+A host that serves many tenants from one engine supplies the configs through
+`tenant.Provider` (in `internal/tenant`):
+
+- `Resolve` maps the ingest credential to a tenant. The credential is the
+  `X-Tailwise-Key` header on the JSON API and OTLP/HTTP, and the
+  `x-tailwise-key` metadata on OTLP/gRPC.
+  - A credential it refuses gets 401, or `UNAUTHENTICATED` over gRPC, with
+    nothing that says whether the tenant exists.
+  - A provider that cannot answer gets 503, or `UNAVAILABLE`, so exporters
+    retry.
+- `Get` returns a tenant's validated config, with a `Version` that
+  increases on every change.
+- `Changes` reports tenants whose config changed. The engine builds the new
+  models, policy and exporters and swaps them in without a restart.
+  - Traces already being processed finish on the config they started with.
+  - The replaced exporters stop once those traces are queued. What they had
+    queued stays in its stream for the new exporters.
+  - A config that does not build leaves the previous one running, and the
+    failure goes to the error sinks.
+
+A trace's tenant is never read from its body, and an agent name only picks
+among the tenant's own `agents.models`: naming another tenant's agent gets
+the tenant's default model. The decision log has `tenant` and
+`config_version`, and the exported root span has `eval.config_version`.
 
 ## Known limitations
 

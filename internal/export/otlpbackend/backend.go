@@ -108,6 +108,9 @@ func evalAttrs(rec pipeline.Record) []*commonpb.KeyValue {
 	if d.Alert {
 		attrs = append(attrs, otlp.StringAttr("eval.alert_by", string(d.AlertBy)))
 	}
+	if rec.ConfigVersion > 0 {
+		attrs = append(attrs, otlp.IntAttr("eval.config_version", rec.ConfigVersion))
+	}
 	if d.Cause != "" {
 		attrs = append(attrs, otlp.StringAttr("eval.cause", d.Cause))
 	}

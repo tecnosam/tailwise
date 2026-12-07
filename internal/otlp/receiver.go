@@ -16,6 +16,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	_ "google.golang.org/grpc/encoding/gzip" // accept gzip-compressed gRPC requests
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
@@ -24,6 +25,7 @@ import (
 	"github.com/tecnosam/tailwise/internal/fault"
 	"github.com/tecnosam/tailwise/internal/metrics"
 	"github.com/tecnosam/tailwise/internal/observe"
+	"github.com/tecnosam/tailwise/internal/trace"
 )
 
 const (
@@ -33,7 +35,23 @@ const (
 	contentTypeProto  = "application/x-protobuf"
 	contentTypeJSON   = "application/json"
 	retryAfterSeconds = "1"
+
+	// CredentialHeader carries the ingest credential on HTTP requests, to the
+	// receiver and to the JSON API; CredentialMetadata on gRPC calls.
+	CredentialHeader   = "X-Tailwise-Key"
+	CredentialMetadata = "x-tailwise-key"
 )
+
+// Resolver maps an ingest credential to its tenant; tenant.Provider is one.
+// An error refuses the request: as UNAUTHENTICATED, or as UNAVAILABLE when it
+// is worth retrying (fault.Retryable), such as a provider that cannot be
+// reached.
+type Resolver interface {
+	Resolve(ctx context.Context, credential string) (trace.TenantID, error)
+}
+
+// unauthenticated says nothing about whether the tenant exists.
+const unauthenticated = "unauthenticated"
 
 // Sink maps a trace ID to a serialized TracesData, as Split produces.
 type Sink interface {
@@ -46,6 +64,7 @@ type Receiver struct {
 	coltracepb.UnimplementedTraceServiceServer
 
 	sink     Sink
+	tenants  Resolver
 	reporter observe.Reporter
 	metrics  common.RequestMetrics
 
@@ -54,7 +73,10 @@ type Receiver struct {
 }
 
 type ReceiverConfig struct {
-	Sink     Sink
+	Sink Sink
+	// Tenants resolves each request's credential; nil puts every span in the
+	// default tenant.
+	Tenants  Resolver
 	Reporter observe.Reporter
 	Metrics  common.RequestMetrics
 }
@@ -66,7 +88,7 @@ func NewReceiver(cfg ReceiverConfig) *Receiver {
 	if cfg.Metrics == nil {
 		cfg.Metrics = metrics.Noop{}
 	}
-	r := &Receiver{sink: cfg.Sink, reporter: cfg.Reporter, metrics: cfg.Metrics}
+	r := &Receiver{sink: cfg.Sink, tenants: cfg.Tenants, reporter: cfg.Reporter, metrics: cfg.Metrics}
 
 	r.grpcServer = grpc.NewServer(grpc.MaxRecvMsgSize(maxRequestBytes), grpc.UnaryInterceptor(r.timeGRPC))
 	coltracepb.RegisterTraceServiceServer(r.grpcServer, r)
@@ -144,6 +166,19 @@ func (r *Receiver) timeGRPC(ctx context.Context, req any, info *grpc.UnaryServer
 }
 
 func (r *Receiver) Export(ctx context.Context, req *coltracepb.ExportTraceServiceRequest) (*coltracepb.ExportTraceServiceResponse, error) {
+	var credential string
+	if md, ok := metadata.FromIncomingContext(ctx); ok {
+		if vs := md.Get(CredentialMetadata); len(vs) > 0 {
+			credential = vs[0]
+		}
+	}
+	ctx, err := r.resolve(ctx, credential)
+	if err != nil {
+		if fault.Retryable(err) {
+			return nil, status.Error(codes.Unavailable, "retry later")
+		}
+		return nil, status.Error(codes.Unauthenticated, unauthenticated)
+	}
 	if err := r.accept(ctx, req); err != nil {
 		// Unavailable tells the exporter to retry with backoff.
 		return nil, status.Error(codes.Unavailable, err.Error())
@@ -170,7 +205,37 @@ func (r *Receiver) accept(ctx context.Context, req *coltracepb.ExportTraceServic
 	return nil
 }
 
+// resolve puts the request's tenant on ctx, for the span store.
+func (r *Receiver) resolve(ctx context.Context, credential string) (context.Context, error) {
+	if r.tenants == nil {
+		return ctx, nil
+	}
+	id, err := r.tenants.Resolve(ctx, credential)
+	if err != nil {
+		if fault.Retryable(err) {
+			r.reporter.Report(ctx, fault.New(fault.KindOf(err), fault.OTLP, "resolve tenant, refused spans", err))
+		}
+		return ctx, err
+	}
+	return trace.WithTenant(ctx, id), nil
+}
+
 func (r *Receiver) handleHTTP(w http.ResponseWriter, req *http.Request) {
+	ctx, err := r.resolve(req.Context(), req.Header.Get(CredentialHeader))
+	if err != nil {
+		contentType, _, _ := mime.ParseMediaType(req.Header.Get("Content-Type"))
+		if contentType != contentTypeProto {
+			contentType = contentTypeJSON
+		}
+		if fault.Retryable(err) {
+			w.Header().Set("Retry-After", retryAfterSeconds)
+			writeStatus(w, contentType, http.StatusServiceUnavailable, codes.Unavailable, "retry later")
+			return
+		}
+		writeStatus(w, contentType, http.StatusUnauthorized, codes.Unauthenticated, unauthenticated)
+		return
+	}
+	req = req.WithContext(ctx)
 	export, contentType, code, err := ReadExport(w, req)
 	if err != nil {
 		writeStatus(w, contentType, code, codes.InvalidArgument, err.Error())

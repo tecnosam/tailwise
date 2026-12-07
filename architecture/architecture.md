@@ -21,7 +21,7 @@ This file is about the code. Diagrams of it, kept beside this file:
 | Dependency injection? | Yes, by hand: constructors take what they need, and `main` builds everything once. No DI framework or container. |
 | Factory pattern? | None. Where something is built from settings and tests need to swap it, the builder is a plain function type: `export.BackendFunc` (e.g. `otlpbackend.Build`) and `export.QueueFunc` (from `broker.ExportQueues`). Elsewhere, constructor functions (`scorer.New`, `pipeline.NewPolicy`). |
 | How are dependencies swapped in tests? | Small interfaces declared by the package that uses them, plus a few function-typed fields. |
-| Config? | `config.Read` decodes the YAML strictly over a struct of defaults (`gopkg.in/yaml.v3`); `config.Build` applies six environment overrides, validates, reads secrets and manifests, and maps the file onto each component's own settings. Read once at start-up. |
+| Config? | `config.Read` decodes the YAML strictly over a struct of defaults (`gopkg.in/yaml.v3`); `config.Build` applies six environment overrides, validates, reads secrets and manifests, and maps the file onto each component's own settings. Read once at start-up. The per-tenant part (models, policy, exporters) reaches the pipeline through a `tenant.Provider`; see [Tenancy](#tenancy-a-provider-and-a-registry). |
 | Database? | None. The only state is the queues and the spans waiting to be assembled: in NATS JetStream, on the server `queue.url` names or on one embedded in the engine. |
 | Logging? | `log/slog`, JSON to stdout, for events (start-up, decisions, shutdown). Errors go through their own pipeline: typed `fault.Error`s reported to `observe`, which writes them to the configured sinks. |
 
@@ -64,6 +64,8 @@ internal/                every package; none is importable from another module
   export/                sends kept traces to every back end: Dispatcher, the backend and queue contracts
     otlpbackend/         the OTLP/HTTP back end (Phoenix, Langfuse, any OTLP endpoint)
     natsq/               export queues on NATS JetStream
+  tenant/                per-tenant config: Provider (FileProvider serves the config file as tenant default) and the Registry of runtimes
+    tenanttest/          a Provider in memory, a fake model and recording back ends, for multi-tenant tests
   server/                JSON API handlers: HTTP in, pipeline calls, HTTP out
   otlp/                  OTLP gRPC and HTTP receivers; turning spans into a Trace
   jsq/                   the one generic JetStream work queue both NATS queues are built on
@@ -94,8 +96,9 @@ scorer   -> fault, pipeline, retry, trace          adapters implement the core's
 queue, natsq          -> jsq, common, ...          the trace queue
 export, export/natsq, otlpbackend -> pipeline, jsq, otlp, ...
 broker   -> common, export, queue and both natsq
+tenant   -> export, fault, metrics, observe, pipeline, scorer, trace
 otlp, server          -> common, fault, metrics, observe, trace (server also pipeline)
-config   -> broker, export, metrics, observe, pipeline, queue, retry, scorer, trace
+config   -> broker, export, metrics, observe, pipeline, queue, retry, scorer, tenant, trace
 main     -> all of them
 ```
 
@@ -123,13 +126,16 @@ Three things are worth noticing:
 ## How a trace flows through the code
 
 ```
-JSON  POST /v1/traces        server.handleEnqueue -> queue.Publish ─────────────────────┐
-OTLP  gRPC / HTTP            otlp.Receiver -> queue.PublishSpans                         │
+                             ingest: X-Tailwise-Key -> tenant.Provider.Resolve -> trace.Tenant (401 if refused)
+JSON  POST /v1/traces        server.handleEnqueue -> queue.Publish ─────────────────────┐ Tailwise-Tenant header
+OTLP  gRPC / HTTP            otlp.Receiver -> queue.PublishSpans  (header on each batch) │
                                 └─ queue.Assemblers -> otlp.Assembler -> queue.Publish ──┤
                                                                                          v
                                                        JetStream work queue (TAILWISE_TRACES)
                                                                                          │
-                             queue.Workers -> pipeline.Engine.ProcessQueued <────────────┘
+                             queue.Workers -> pipeline.Engine.ProcessQueued <────────────┘ trace.Tenant from the header
+                                                 Runtimes.Acquire(trace.Tenant) -> the tenant's Runtime
+                                                   (tenant.Registry: its ModelRouter, Policy, export Dispatcher)
                                                  ModelRouter.Route(trace.Agent) -> the agent's Model
                                                  trace.BuildState -> Model.Scorer.Score
                                                  -> Policy.Decide
@@ -141,6 +147,10 @@ JSON  POST /v1/traces:score  server.handleScore -> pipeline.Engine.Process   (sa
 
 The [sequence diagrams](sequence-diagrams.md) follow each of these paths call
 by call, with the structs passed between packages.
+
+Every step after ingest uses the trace's tenant's runtime, acquired once per
+trace and released when the trace is done. Nothing a client sends picks the
+tenant: only the credential, through the provider.
 
 `pipeline.Engine` is the pipeline. Both the synchronous endpoint and the queue
 workers call it; the only difference is what happens when the model fails (see
@@ -327,6 +337,43 @@ the runtime: `config.Build` turns the scorer section and each `agents.models` en
 for each one and returns the router. A model server with another protocol
 is another `pipeline.Scorer`.
 
+### Tenancy: a provider and a registry
+
+Everything a tenant may set differently (its models and their manifests and
+rules, its policy with the alert settings, its exporters) is a
+`tenant.Config`. Everything shared (listeners, queue and broker,
+observability, worker count) stays in `config.Engine` and is wired once.
+
+- **`tenant.Provider`** supplies the configs: `Resolve` maps an ingest
+  credential to a tenant ID, `Get` returns a tenant's config with a
+  `Version`, and `Changes` reports tenants whose config changed.
+  `FileProvider`, which main builds from `config.Engine.Tenant()`, is the
+  open-source one: one tenant, `default`, version 1, any credential, no
+  changes. A multi-tenant host supplies another behind the same interface.
+- **`tenant.Registry`** implements `pipeline.Runtimes`. It builds a tenant's
+  `pipeline.Runtime` (`scorer.BuildRouter`, `pipeline.NewPolicy`,
+  `export.NewDispatcher` on the tenant's own export streams) on first use,
+  and keeps it behind an `atomic.Pointer`.
+  - On a change it builds the new runtime, swaps it in, and retires the old
+    one. Retiring waits for the traces that acquired the old runtime, then
+    shuts its dispatcher down; what it had queued stays in the stream the new
+    dispatcher reads.
+  - A build failure keeps the old runtime and is reported.
+- **`pipeline.Engine`** acquires the runtime for each trace from
+  `Deps.Tenants`. A nil `Deps.Tenants` serves `Deps.Models`, `Policy` and
+  `Exporter` to every trace, so tests and single-tenant callers build an
+  engine as before.
+
+`trace.TenantID` lives in `trace`, the shared vocabulary, and `tenant.ID` is
+an alias for it, so the queue and the pipeline can carry a tenant without
+importing `tenant`, which imports them. An empty ID is the default tenant
+everywhere, so traces queued before tenancy, with no `Tailwise-Tenant`
+header, still process.
+
+Trace IDs are shared by all tenants in the span store. The assembler keeps
+the spans of the tenant that sent a trace's first batch and drops the rest,
+so one tenant cannot add spans to another's trace by reusing its ID.
+
 ### Metrics through small hooks
 
 Every package that has something worth measuring declares a one-method
@@ -511,12 +558,14 @@ diff.
 | OTLP HTTP and gRPC | one per request or call |
 | Queue workers | `server.workers`, each handling one trace at a time |
 | Assemblers | `otlp.assemblers` |
-| Export | per back end: `exporters[].concurrency` workers draining its queue (a JetStream consumer), each send one synchronous OTLP request |
+| Export | per tenant and back end: `exporters[].concurrency` workers draining its queue (a JetStream consumer), each send one synchronous OTLP request |
+| Tenant changes | one goroutine reading `Provider.Changes`; one per replaced runtime while it retires |
 | Embedded NATS | the NATS server's own goroutines, when `queue.url` is empty |
 
 Components shared across goroutines (`scorer.Client`, `pipeline.Policy`,
-`export.Dispatcher`, `otlpbackend.Backend`, `natsq.Queue`) are safe to
-call concurrently. There are no locks in the pipeline itself.
+`export.Dispatcher`, `otlpbackend.Backend`, `natsq.Queue`,
+`tenant.Registry`) are safe to call concurrently. There are no locks in the
+pipeline itself; the registry's are held only to look up or swap a runtime.
 
 ## Testing approach
 
@@ -557,3 +606,5 @@ call concurrently. There are no locks in the pipeline itself.
 | What the trace back ends receive | `internal/export/otlpbackend/backend.go` (attributes), `internal/otlp/convert.go` (`Annotate`, for forwarded spans) |
 | A new kind of trace back end | a new `export.AbstractBackend` and its `export.BackendFunc` |
 | Start-up and shutdown order | `cmd/tailwise/main.go` |
+| What may differ per tenant | `internal/tenant/tenant.go` (`Config`), `internal/config/engine.go` (`Engine.Tenant`), `internal/tenant/registry.go` (building a runtime) |
+| Where tenants' configs come from | a new `tenant.Provider`, passed to `tenant.NewRegistry` and to the receivers in `cmd/tailwise/main.go` |
