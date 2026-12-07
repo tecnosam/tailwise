@@ -15,6 +15,7 @@ import (
 	"github.com/tecnosam/tailwise/internal/queue"
 	"github.com/tecnosam/tailwise/internal/retry"
 	"github.com/tecnosam/tailwise/internal/scorer"
+	"github.com/tecnosam/tailwise/internal/tenant"
 	"github.com/tecnosam/tailwise/internal/trace"
 )
 
@@ -39,6 +40,34 @@ type Engine struct {
 	Summary []any
 	// Warnings are settings that work but deserve attention, logged at start-up.
 	Warnings []string
+
+	names natsNames
+}
+
+// Tenant is the config file's per-tenant settings as the default tenant's
+// config, for tenant.NewFileProvider.
+func (e *Engine) Tenant() tenant.Config {
+	return tenant.Config{ID: tenant.Default, Models: e.Models, Policy: e.Policy, Exporters: e.Exporters}
+}
+
+// TenantExportStreams names a tenant's export queues. The default tenant's
+// are ExportStreams, as before tenancy. Another tenant's carry its ID before
+// EXPORTS: with the default prefix, stream TAILWISE_<TENANT>_EXPORTS_<NAME>,
+// subject tailwise.<tenant>.exports.<name> and consumer
+// tailwise-<tenant>-workers-export-<name>. A tenant ID has no '_' and is never
+// exports, traces, spans or pending, so these cannot be another tenant's
+// names or the default tenant's. Every tenant's given-up exports go to the
+// one dead-letter stream, marked with a Tailwise-Tenant header.
+func (e *Engine) TenantExportStreams(id tenant.ID) exportnats.Streams {
+	if id.OrDefault() == tenant.Default {
+		return e.ExportStreams
+	}
+	s := e.ExportStreams
+	s.Stream = e.names.stream(strings.ToUpper(string(id)) + "_EXPORTS")
+	s.Subject = e.names.subject(string(id) + ".exports")
+	s.Consumer = e.names.consumer(string(id) + "-workers-export")
+	s.Tenant = string(id)
+	return s
 }
 
 type ServerSettings struct {
@@ -59,6 +88,7 @@ func (f File) engine(sec secrets, manifests map[string]*Manifest) *Engine {
 	q := f.Queue
 	n := natsNames(q.Prefix)
 	eng := &Engine{
+		names:  n,
 		Server: ServerSettings{Addr: f.Server.Addr, Workers: f.Server.Workers, ShutdownTimeout: f.Server.ShutdownTimeout},
 		OTLP: OTLPSettings{
 			GRPCAddr: f.OTLP.GRPCAddr, HTTPAddr: f.OTLP.HTTPAddr,

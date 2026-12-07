@@ -13,6 +13,8 @@ import (
 )
 
 type DispatcherConfig struct {
+	// Tenant labels the send metrics; empty is the default tenant.
+	Tenant     string
 	Backends   []BackendConfig
 	NewBackend BackendFunc
 	NewQueue   QueueFunc
@@ -71,7 +73,7 @@ func buildRoute(ctx context.Context, cfg DispatcherConfig, bc BackendConfig) (ro
 		Size:        bc.QueueSize,
 		Concurrency: bc.Concurrency,
 		Retry:       bc.Retry,
-		Send:        timed(bc.Name, backend.Send, cfg.Metrics),
+		Send:        timed(cfg.Tenant, bc.Name, backend.Send, cfg.Metrics),
 		Reporter:    cfg.Reporter,
 	})
 	if err != nil {
@@ -81,11 +83,11 @@ func buildRoute(ctx context.Context, cfg DispatcherConfig, bc BackendConfig) (ro
 	return route{name: bc.Name, backend: backend, queue: q}, nil
 }
 
-func timed(exporter string, send SendFunc, m SendMetrics) SendFunc {
+func timed(tenant, exporter string, send SendFunc, m SendMetrics) SendFunc {
 	return func(ctx context.Context, rec pipeline.Record) error {
 		start := time.Now()
 		err := send(ctx, rec)
-		m.SendFinished(ctx, metrics.Send{Exporter: exporter, Duration: time.Since(start), Err: err})
+		m.SendFinished(ctx, metrics.Send{Tenant: tenant, Exporter: exporter, Duration: time.Since(start), Err: err})
 		return err
 	}
 }

@@ -38,6 +38,7 @@ const (
 	Scorer   Component = "scorer"
 	Policy   Component = "policy"
 	Export   Component = "export"
+	Tenant   Component = "tenant"
 )
 
 type Op string

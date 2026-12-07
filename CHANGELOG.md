@@ -43,6 +43,24 @@ All notable changes to Tailwise are recorded here. The format follows
   error. Where labels exist, the report adds an audit-adjusted precision
   next to the measured one.
 - `published/benchmark.json` schema 2 adds `alerting` to each row.
+- **Per-tenant config in the engine.**
+  - Every trace is processed with its tenant's models, manifests, rules,
+    policy (alert settings included) and exporters, through the new
+    `tenant.Provider` interface.
+  - A tenant's config can change at runtime without a restart.
+  - The open-source engine runs one tenant, `default`, from its config
+    file, so nothing changes for it: same file, same schema, same NATS
+    names, same API. Any `X-Tailwise-Key`, or none, is accepted.
+  - A multi-tenant host resolves the `X-Tailwise-Key` header (or gRPC
+    `x-tailwise-key` metadata) to a tenant. An unknown key gets 401, or
+    `UNAUTHENTICATED` over gRPC.
+  - The decision log has `tenant` and `config_version`. The exported root
+    span has `eval.config_version`. The scorer, export and decision metrics
+    have `tailwise.tenant`.
+  - Queued traces and spans carry a `Tailwise-Tenant` header, and a message
+    without one is the default tenant's.
+  - Exports of tenants other than `default` get streams of their own
+    (`TAILWISE_<TENANT>_EXPORTS_<NAME>`).
 
 ## [0.2.0] - 2026-11-05
 

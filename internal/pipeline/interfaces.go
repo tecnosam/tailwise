@@ -32,6 +32,7 @@ type Metrics interface {
 }
 
 type ScoreResult struct {
+	Tenant   TenantLabel
 	Agent    AgentLabel
 	Model    ModelName
 	Duration time.Duration // the whole call, retries included

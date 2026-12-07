@@ -89,6 +89,7 @@ func (q *Queue) PublishSpans(ctx context.Context, byTrace map[string][]byte) err
 	defer cancel()
 
 	maxPayload := q.conn.MaxPayload()
+	header := tenantHeader(trace.TenantFrom(ctx))
 	var stored []string
 	var acks []jetstream.PubAckFuture
 	for traceID, data := range byTrace {
@@ -98,7 +99,7 @@ func (q *Queue) PublishSpans(ctx context.Context, byTrace map[string][]byte) err
 				AsSevere().WithTrace(traceID).With("bytes", len(data)).With("max_payload", maxPayload))
 			continue
 		}
-		ack, err := q.js.PublishMsgAsync(&nats.Msg{Subject: sc.Subject + "." + traceID, Data: data})
+		ack, err := q.js.PublishMsgAsync(&nats.Msg{Subject: sc.Subject + "." + traceID, Data: data, Header: header})
 		if err != nil {
 			return fault.Unavailable(fault.Queue, "store spans", err)
 		}
@@ -222,9 +223,16 @@ func (j *assembly) untilComplete(lastSpan time.Time) time.Duration {
 
 // Spans that make no scorable trace are discarded, which is not an error.
 func (j *assembly) assembleAndQueue(lastSeq uint64) (fault.Op, error) {
-	batches, err := j.a.readSpans(j.ctx, j.subject, lastSeq)
+	read, err := j.a.readSpans(j.ctx, j.subject, lastSeq)
 	if err != nil {
 		return "read spans", err
+	}
+	tenant, batches, foreign := read.ofFirstTenant()
+	if foreign > 0 {
+		// Trace IDs are shared by all tenants: spans one tenant sent with
+		// another's trace ID must not join that trace.
+		j.a.q.report(fault.Invalid(fault.Queue, "assemble trace", errors.New("spans sent under another tenant were dropped")).
+			AsSevere().WithTrace(j.traceID).With("tenant", string(tenant.OrDefault())).With("batches", foreign))
 	}
 	logger := j.a.q.logger
 	t, err := j.a.assemble(j.traceID, batches)
@@ -232,6 +240,7 @@ func (j *assembly) assembleAndQueue(lastSeq uint64) (fault.Op, error) {
 		logger.Info("spans discarded", "trace_id", j.traceID, "batches", len(batches), "reason", err.Error())
 		return "", nil
 	}
+	t.Tenant = tenant
 	if err := j.a.publish(j.ctx, t, lastSeq); err != nil {
 		return "queue assembled trace, will retry", err
 	}
@@ -269,8 +278,32 @@ func (j *assembly) report(op fault.Op, err error) {
 	j.a.q.report(fault.Unavailable(fault.Queue, op, err).WithTrace(j.traceID))
 }
 
-func (a *Assemblers) readSpans(ctx context.Context, subject string, upTo uint64) ([][]byte, error) {
-	var batches [][]byte
+// spanBatch is one stored batch and the tenant that sent it.
+type spanBatch struct {
+	tenant trace.TenantID
+	data   []byte
+}
+
+type spanBatches []spanBatch
+
+// ofFirstTenant keeps the batches of the tenant that sent the first one, and
+// counts the others.
+func (bs spanBatches) ofFirstTenant() (trace.TenantID, [][]byte, int) {
+	if len(bs) == 0 {
+		return "", nil, 0
+	}
+	tenant := bs[0].tenant
+	var kept [][]byte
+	for _, b := range bs {
+		if b.tenant == tenant {
+			kept = append(kept, b.data)
+		}
+	}
+	return tenant, kept, len(bs) - len(kept)
+}
+
+func (a *Assemblers) readSpans(ctx context.Context, subject string, upTo uint64) (spanBatches, error) {
+	var batches spanBatches
 	for seq := uint64(1); seq <= upTo; {
 		msg, err := a.q.spans.GetMsg(ctx, seq, jetstream.WithGetMsgSubject(subject))
 		if errors.Is(err, jetstream.ErrMsgNotFound) {
@@ -282,7 +315,7 @@ func (a *Assemblers) readSpans(ctx context.Context, subject string, upTo uint64)
 		if msg.Sequence > upTo {
 			break
 		}
-		batches = append(batches, msg.Data)
+		batches = append(batches, spanBatch{tenant: trace.TenantID(msg.Header.Get(HeaderTenant)), data: msg.Data})
 		seq = msg.Sequence + 1
 	}
 	return batches, nil
@@ -305,7 +338,7 @@ func (a *Assemblers) publish(ctx context.Context, t trace.Trace, lastSeq uint64)
 			return err
 		}
 	}
-	return a.q.work.Publish(ctx, t.TraceID, data, jetstream.WithMsgID(fmt.Sprintf("%s:%d", t.TraceID, lastSeq)))
+	return a.q.work.PublishWithHeader(ctx, t.TraceID, data, tenantHeader(t.Tenant), jetstream.WithMsgID(fmt.Sprintf("%s:%d", t.TraceID, lastSeq)))
 }
 
 func (a *Assemblers) ack(marker jetstream.Msg, traceID string) {

@@ -20,6 +20,12 @@ const MaxAgentLength = 128
 type Trace struct {
 	TraceID string    `json:"trace_id,omitempty"`
 	Agent   AgentName `json:"agent,omitempty"`
+	// Tenant is set by the engine from the ingest credential, never by the
+	// client: the API and the OTLP receivers overwrite whatever a body says,
+	// and a queued trace takes it from its message's Tailwise-Tenant header.
+	// It is in the JSON only so a queued trace carries it. Empty is the default
+	// tenant.
+	Tenant TenantID `json:"tenant,omitempty"`
 	// SystemPrompt is the instructions the agent ran under, so the model can
 	// judge the run against them; empty when unknown.
 	SystemPrompt string     `json:"system_prompt,omitempty"`

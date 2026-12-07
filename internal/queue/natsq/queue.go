@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/tecnosam/tailwise/internal/common"
@@ -40,6 +41,7 @@ const (
 	HeaderDeliveries     = jsq.HeaderDeliveries
 	HeaderSourceStream   = jsq.HeaderSourceStream
 	HeaderSourceSequence = jsq.HeaderSourceSequence
+	HeaderTenant         = jsq.HeaderTenant
 )
 
 type Queue struct {
@@ -117,11 +119,14 @@ func (q *Queue) workConfig() jsq.Config {
 		DLQMaxAge:           c.DLQMaxAge,
 		Retry:               c.Redelivery,
 		PollWait:            c.PollWait,
-		Component:           fault.Queue,
-		PublishOp:           "publish trace",
-		RetryOp:             "process trace, will redeliver",
-		DeadLetterOp:        "dead-letter trace",
-		Reporter:            c.Reporter,
+		// Only an invalid error is not worth redelivering: a trace whose
+		// tenant is unknown. The engine's other errors are system errors.
+		Retryable:    func(err error) bool { return fault.KindOf(err) != fault.KindInvalid },
+		Component:    fault.Queue,
+		PublishOp:    "publish trace",
+		RetryOp:      "process trace, will redeliver",
+		DeadLetterOp: "dead-letter trace",
+		Reporter:     c.Reporter,
 	}
 }
 
@@ -132,7 +137,16 @@ func (q *Queue) Publish(ctx context.Context, t trace.Trace) error {
 	if err != nil {
 		return fmt.Errorf("queue: encode trace: %w", err)
 	}
-	return q.work.Publish(ctx, t.TraceID, data)
+	return q.work.PublishWithHeader(ctx, t.TraceID, data, tenantHeader(t.Tenant))
+}
+
+// tenantHeader is nil for no tenant: a message without the header is the
+// default tenant's.
+func tenantHeader(id trace.TenantID) nats.Header {
+	if id == "" {
+		return nil
+	}
+	return nats.Header{HeaderTenant: []string{string(id)}}
 }
 
 func (q *Queue) StartWorkers(n int, handler queue.Handler) queue.Stopper {
@@ -142,6 +156,8 @@ func (q *Queue) StartWorkers(n int, handler queue.Handler) queue.Stopper {
 			t.TraceID = queue.SequenceID(q.cfg.Stream, d.Sequence)
 		}
 		d.TraceID = t.TraceID
+		// The header decides, not the body: without one, the default tenant.
+		t.Tenant = trace.TenantID(d.Header.Get(HeaderTenant))
 		return handler(ctx, t)
 	})
 }

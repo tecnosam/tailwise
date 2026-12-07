@@ -12,6 +12,7 @@ import (
 
 	"github.com/tecnosam/tailwise/internal/fault"
 	"github.com/tecnosam/tailwise/internal/pipeline"
+	"github.com/tecnosam/tailwise/internal/trace"
 )
 
 const MeterName = "github.com/tecnosam/tailwise"
@@ -33,13 +34,14 @@ type Request struct {
 }
 
 type Send struct {
+	Tenant   string // empty is the default tenant
 	Exporter string
 	Duration time.Duration
 	Err      error
 }
 
 type QueueDepth struct {
-	Queue string // "traces", or "export:<exporter>"
+	Queue string // "traces", "export:<exporter>", or "export:<tenant>/<exporter>" for a tenant other than the default
 	Depth func(ctx context.Context) (int64, error)
 }
 
@@ -69,13 +71,20 @@ func New(meter metric.Meter) (*Recorder, error) {
 
 // A queue that cannot be read is skipped for that collection.
 func (r *Recorder) ObserveQueues(queues ...QueueDepth) error {
+	return r.ObserveQueuesFunc(func() []QueueDepth { return queues })
+}
+
+// ObserveQueuesFunc is ObserveQueues for a set of queues that changes, such
+// as the export queues of tenants loaded at runtime: queues is called at every
+// collection.
+func (r *Recorder) ObserveQueuesFunc(queues func() []QueueDepth) error {
 	gauge, err := r.meter.Int64ObservableGauge("tailwise.queue.depth",
 		metric.WithUnit("{trace}"), metric.WithDescription("Traces waiting in a queue: to be scored, or to be sent to a back end."))
 	if err != nil {
 		return err
 	}
 	_, err = r.meter.RegisterCallback(func(ctx context.Context, o metric.Observer) error {
-		for _, q := range queues {
+		for _, q := range queues() {
 			if n, err := q.Depth(ctx); err == nil {
 				o.ObserveInt64(gauge, n, metric.WithAttributes(attribute.String("tailwise.queue", q.Queue)))
 			}
@@ -94,12 +103,12 @@ func (r *Recorder) RequestFinished(ctx context.Context, req Request) {
 }
 
 func (r *Recorder) ScoreFinished(ctx context.Context, res pipeline.ScoreResult) {
-	attrs := append(modelAttrs(string(res.Agent), string(res.Model)), errorAttrs(res.Err)...)
+	attrs := append(modelAttrs(res.Tenant, string(res.Agent), string(res.Model)), errorAttrs(res.Err)...)
 	r.scoreDuration.Record(ctx, res.Duration.Seconds(), metric.WithAttributes(attrs...))
 }
 
 func (r *Recorder) TraceDecided(ctx context.Context, rec pipeline.Record) {
-	attrs := append(modelAttrs(string(rec.Agent), string(rec.Model)),
+	attrs := append(modelAttrs(rec.Tenant, string(rec.Agent), string(rec.Model)),
 		attribute.String("tailwise.decision", rec.Decision.Label()),
 		attribute.String("tailwise.rule", string(rec.Decision.Rule)),
 		attribute.Bool("tailwise.alert", rec.Decision.Alert))
@@ -112,7 +121,8 @@ func (r *Recorder) TraceDecided(ctx context.Context, rec pipeline.Record) {
 }
 
 func (r *Recorder) SendFinished(ctx context.Context, s Send) {
-	attrs := append([]attribute.KeyValue{attribute.String("tailwise.exporter", s.Exporter)}, errorAttrs(s.Err)...)
+	attrs := append([]attribute.KeyValue{tenantAttr(pipeline.TenantLabel(s.Tenant)), attribute.String("tailwise.exporter", s.Exporter)},
+		errorAttrs(s.Err)...)
 	r.exportDuration.Record(ctx, s.Duration.Seconds(), metric.WithAttributes(attrs...))
 }
 
@@ -148,8 +158,18 @@ func grpcAttrs(req Request) []attribute.KeyValue {
 	return attrs
 }
 
-func modelAttrs(agent, model string) []attribute.KeyValue {
-	return []attribute.KeyValue{attribute.String("tailwise.agent", agent), attribute.String("tailwise.model", model)}
+func modelAttrs(tenant pipeline.TenantLabel, agent, model string) []attribute.KeyValue {
+	return []attribute.KeyValue{tenantAttr(tenant), attribute.String("tailwise.agent", agent), attribute.String("tailwise.model", model)}
+}
+
+// tenantAttr is bounded like tailwise.agent: the engine labels only tenants
+// its provider knows. An empty label is the default tenant, as on an engine
+// built without tenants, or on a send from the default tenant's exporters.
+func tenantAttr(t pipeline.TenantLabel) attribute.KeyValue {
+	if t == "" {
+		t = pipeline.TenantLabel(trace.DefaultTenant)
+	}
+	return attribute.String("tailwise.tenant", string(t))
 }
 
 func errorAttrs(err error) []attribute.KeyValue {
