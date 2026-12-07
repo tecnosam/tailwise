@@ -4,7 +4,13 @@ All notable changes to Tailwise are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.3.0] - 2026-12-08
+
+Marks the few kept traces worth an engineer's attention as alerts, so a team
+can page on them without being buried in noise, and processes each trace with
+its tenant's config. Keep and drop decisions are unchanged, and so is running
+the open-source engine: the same config file, schema, NATS names and API.
+Alerts are on by default and need no config.
 
 ### Added
 
@@ -15,24 +21,50 @@ All notable changes to Tailwise are recorded here. The format follows
     `tailwise.decisions`).
   - By default, a kept trace alerts when two or more of the model's yes/no
     answers reach 0.8, or a keep rule fired. A random-floor sample or a
-    fallback never alerts.
+    fallback never alerts. An agent whose questions number fewer than
+    `agree` alerts only on keep rules.
   - Configure it under `policy.alert` (`agree`, `agree_threshold`,
     `severity`, `keep_rules`).
-  - At a 5% failure rate, alerts drop false alerts per real failure from 7.2
+  - At a 5% failure rate, alerts cut false alerts per real failure from 7.2
     to 0.6 on SWE-agent (held-out runs: 10.1 to 0.5) and from 10.7 to 3.4 on
     trace-detectable τ-bench with the action checks. They catch 20–28% of
-    failures, against 70–90% for keeping.
+    failures, against 70–90% for keeping. The SWE-agent figures rest on
+    about 5 alerts per resample, so their intervals are wide.
 
-- **Precision as an alert, in the benchmark.**
+- **Per-tenant config in the engine.**
+  - Every trace is processed with its tenant's models, manifests, rules,
+    policy (alert settings included) and exporters, through the new
+    `tenant.Provider` interface.
+  - A tenant's config can change at runtime without a restart. Traces
+    already being processed finish on the config they started with, and a
+    config that does not build leaves the previous one running.
+  - The open-source engine runs one tenant, `default`, from its config
+    file, so nothing changes for it. Any `X-Tailwise-Key`, or none, is
+    accepted.
+  - A multi-tenant host resolves the `X-Tailwise-Key` header (or gRPC
+    `x-tailwise-key` metadata) to a tenant. An unknown key gets 401, or
+    `UNAUTHENTICATED` over gRPC; a provider that cannot answer gets 503, or
+    `UNAVAILABLE`, so exporters retry.
+  - The decision log has `tenant` and `config_version`. The exported root
+    span has `eval.config_version`. The scorer, export and decision metrics
+    have `tailwise.tenant`.
+  - Queued traces and spans carry a `Tailwise-Tenant` header. A message
+    without one is the default tenant's, so traces queued by 0.2.0 are
+    processed after an upgrade.
+  - Exports of tenants other than `default` get streams of their own
+    (`TAILWISE_<TENANT>_EXPORTS_<NAME>`). Every tenant's given-up exports go
+    to `TAILWISE_EXPORTS_DLQ`, marked with a `Tailwise-Tenant` header.
+
+- **Alert precision in the benchmark.**
   - The report's new alerting section gives, per 1,000 traces at 5% failing,
     how many of Tailwise's alerts are real failures and how many are noise,
     with 95% intervals.
-  - It does this for the shipped keep decisions and for a sweep of severity
-    thresholds.
+  - It does this for the alert tier, for the shipped keep decisions and for a
+    sweep of severity thresholds.
   - It gives the most failures caught under a precision floor of 50, 70, 80
     or 90%.
   - It shows which checks add noise: the runs each check alone flagged.
-  - On the 2026-11-05 runs at 5% failing, the shipped decisions are 8%
+  - On the 2026-11-05 runs at 5% failing, the shipped keep decisions are 8%
     precise on τ-bench (6–10%) and 12% on SWE-agent (9–17%), about 12 and 7
     false alerts per real one. No severity threshold reliably reaches 50%
     precision on either.
@@ -43,24 +75,6 @@ All notable changes to Tailwise are recorded here. The format follows
   error. Where labels exist, the report adds an audit-adjusted precision
   next to the measured one.
 - `published/benchmark.json` schema 2 adds `alerting` to each row.
-- **Per-tenant config in the engine.**
-  - Every trace is processed with its tenant's models, manifests, rules,
-    policy (alert settings included) and exporters, through the new
-    `tenant.Provider` interface.
-  - A tenant's config can change at runtime without a restart.
-  - The open-source engine runs one tenant, `default`, from its config
-    file, so nothing changes for it: same file, same schema, same NATS
-    names, same API. Any `X-Tailwise-Key`, or none, is accepted.
-  - A multi-tenant host resolves the `X-Tailwise-Key` header (or gRPC
-    `x-tailwise-key` metadata) to a tenant. An unknown key gets 401, or
-    `UNAUTHENTICATED` over gRPC.
-  - The decision log has `tenant` and `config_version`. The exported root
-    span has `eval.config_version`. The scorer, export and decision metrics
-    have `tailwise.tenant`.
-  - Queued traces and spans carry a `Tailwise-Tenant` header, and a message
-    without one is the default tenant's.
-  - Exports of tenants other than `default` get streams of their own
-    (`TAILWISE_<TENANT>_EXPORTS_<NAME>`).
 
 ## [0.2.0] - 2026-11-05
 

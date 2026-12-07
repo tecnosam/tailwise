@@ -31,6 +31,11 @@ else
     echo "release: v$next already exists; nothing to release since it" >&2
     exit 1
   fi
+fi
+if grep -q "^## \[$next\]" CHANGELOG.md; then
+  # Written by hand already: keep it rather than generate another.
+  :
+elif [ "$next" != 0.1.0 ]; then
   # The new section goes right below the header, above the last release.
   section=$($cliff --unreleased --bump "$bump" --strip all)
   printf '%s\n\n' "$section" > .release-section.md

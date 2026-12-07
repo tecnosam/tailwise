@@ -180,10 +180,7 @@ func newEnv(t *testing.T) *env {
 	}).Handler())
 	e.api = api.URL
 	receiver := otlp.NewReceiver(otlp.ReceiverConfig{Sink: q, Tenants: e.provider, Reporter: e.faults})
-	e.grpcAddr, e.httpAddr = freeAddr(t), freeAddr(t)
-	if err := receiver.Start(e.grpcAddr, e.httpAddr); err != nil {
-		t.Fatal(err)
-	}
+	startReceiver(t, receiver, e)
 	assemblers := q.StartAssemblers(2, assembler.Assemble)
 	workers := q.StartWorkers(2, func(ctx context.Context, tr trace.Trace) error {
 		_, err := engine.ProcessQueued(ctx, tr)
@@ -223,6 +220,20 @@ func loadConfig(t *testing.T) *config.Engine {
 		t.Fatal(err)
 	}
 	return eng
+}
+
+// startReceiver retries on fresh ports: a port freeAddr found free can be
+// taken by another test process before the receiver binds it.
+func startReceiver(t *testing.T, receiver *otlp.Receiver, e *env) {
+	t.Helper()
+	var err error
+	for range 5 {
+		e.grpcAddr, e.httpAddr = freeAddr(t), freeAddr(t)
+		if err = receiver.Start(e.grpcAddr, e.httpAddr); err == nil {
+			return
+		}
+	}
+	t.Fatal(err)
 }
 
 func freeAddr(t *testing.T) string {

@@ -1,5 +1,5 @@
 {
-  "schema": 1,
+  "schema": 2,
   "date": "2026-11-05",
   "jev_model": "jev-1.14.0",
   "source": "cb86569a320ee940ece6fd0341cff9202cf3f2c8",
@@ -52,6 +52,36 @@
       "jev_usd_per_extra_failure": 0.012010814506249317,
       "input_tokens_per_run": 5946.62,
       "roc_auc": 0.8556570601409917,
+      "alerting": {
+        "failure_rate": 0.05,
+        "precision": 0.1238287144482151,
+        "precision_ci95": [
+          0.08860759493670886,
+          0.17142482975379775
+        ],
+        "recall": 0.8972042059247941,
+        "alerts_per_1k": 369.3387521620404,
+        "real_per_1k": 44.92164222054453,
+        "noise_per_1k": 324.41710994149594,
+        "noise_per_real": 7.209302325581396,
+        "alert_tier": {
+          "precision": 0.614714606381273,
+          "precision_ci95": [
+            0.0,
+            1.0
+          ],
+          "recall": 0.2704552979700038,
+          "alerts_per_1k": 21.665098774107918,
+          "real_per_1k": 13.545640592168194,
+          "noise_per_1k": 8.119458181939724,
+          "noise_per_real": 0.5944272445820433
+        },
+        "at_precision_80": {
+          "reachable": 0.03,
+          "recall": 0.4619047619047619,
+          "alerts_per_1k": 25.34051866966637
+        }
+      },
       "vs_baseline": null,
       "run": "20261105T121615Z_cb86569-dirty"
     },
@@ -80,6 +110,36 @@
       "jev_usd_per_extra_failure": 0.023070466237318416,
       "input_tokens_per_run": 3288.9080808080807,
       "roc_auc": 0.6452626130746004,
+      "alerting": {
+        "failure_rate": 0.05,
+        "precision": 0.07685979509574407,
+        "precision_ci95": [
+          0.062348790322580644,
+          0.09655388471177942
+        ],
+        "recall": 0.5157593038479251,
+        "alerts_per_1k": 336.6620452960605,
+        "real_per_1k": 25.782797255362794,
+        "noise_per_1k": 310.8792480406978,
+        "noise_per_real": 12.059631595379331,
+        "alert_tier": {
+          "precision": 0.11666485380960229,
+          "precision_ci95": [
+            0.048290473407364115,
+            0.20177966101694914
+          ],
+          "recall": 0.11934973437551287,
+          "alerts_per_1k": 51.58135943510501,
+          "real_per_1k": 5.967241057331903,
+          "noise_per_1k": 45.6141183777731,
+          "noise_per_real": 7.623149394347241
+        },
+        "at_precision_80": {
+          "reachable": 0.0,
+          "recall": null,
+          "alerts_per_1k": null
+        }
+      },
       "vs_baseline": null,
       "run": "20261105T121615Z_cb86569-dirty"
     },
@@ -108,6 +168,36 @@
       "jev_usd_per_extra_failure": 0.01284186346817295,
       "input_tokens_per_run": 3125.1303680981596,
       "roc_auc": 0.708395908543923,
+      "alerting": {
+        "failure_rate": 0.05,
+        "precision": 0.10040374022295911,
+        "precision_ci95": [
+          0.07272840428180234,
+          0.13677851803704905
+        ],
+        "recall": 0.5348894566687021,
+        "alerts_per_1k": 269.07611520358614,
+        "real_per_1k": 26.76743767058501,
+        "noise_per_1k": 242.30867753300106,
+        "noise_per_real": 9.041076487252125,
+        "alert_tier": {
+          "precision": 0.17826231786762695,
+          "precision_ci95": [
+            0.041666666666666664,
+            0.36442105263157887
+          ],
+          "recall": 0.11765000176508962,
+          "alerts_per_1k": 33.048049256571666,
+          "real_per_1k": 5.885528586288854,
+          "noise_per_1k": 27.162520670282817,
+          "noise_per_real": 4.5918803418803416
+        },
+        "at_precision_80": {
+          "reachable": 0.0,
+          "recall": null,
+          "alerts_per_1k": null
+        }
+      },
       "vs_baseline": null,
       "run": "20261105T121615Z_cb86569-dirty"
     },
@@ -136,6 +226,36 @@
       "jev_usd_per_extra_failure": 0.01455459544583954,
       "input_tokens_per_run": 3667.527027027027,
       "roc_auc": 0.6728468899521531,
+      "alerting": {
+        "failure_rate": 0.05,
+        "precision": 0.06834650422905866,
+        "precision_ci95": [
+          0.03172883064516129,
+          0.10833333333333328
+        ],
+        "recall": 0.91,
+        "alerts_per_1k": 689.8807339184741,
+        "real_per_1k": 46.30624568225039,
+        "noise_per_1k": 643.5744882362239,
+        "noise_per_real": 14.116022099447514,
+        "alert_tier": {
+          "precision": 0.12219573580873888,
+          "precision_ci95": [
+            0.0,
+            0.25
+          ],
+          "recall": 0.7733333333333333,
+          "alerts_per_1k": 334.21175148537446,
+          "real_per_1k": 39.325111910498705,
+          "noise_per_1k": 294.88663957487574,
+          "noise_per_real": 7.61437908496732
+        },
+        "at_precision_80": {
+          "reachable": 0.0,
+          "recall": null,
+          "alerts_per_1k": null
+        }
+      },
       "vs_baseline": null,
       "run": "20261105T121615Z_cb86569-dirty"
     },
@@ -164,6 +284,36 @@
       "jev_usd_per_extra_failure": 0.0549992032620872,
       "input_tokens_per_run": 8514.576262626262,
       "roc_auc": 0.6684020062554952,
+      "alerting": {
+        "failure_rate": 0.05,
+        "precision": 0.07106109967415082,
+        "precision_ci95": [
+          0.05684324587725372,
+          0.08313640132669983
+        ],
+        "recall": 0.7205611683139627,
+        "alerts_per_1k": 508.3572198656306,
+        "real_per_1k": 36.02210424480136,
+        "noise_per_1k": 472.33511562082924,
+        "noise_per_real": 13.109895018985927,
+        "alert_tier": {
+          "precision": 0.12053134984273792,
+          "precision_ci95": [
+            0.0656070549630845,
+            0.175962315619317
+          ],
+          "recall": 0.20345667208573956,
+          "alerts_per_1k": 85.38752519643147,
+          "real_per_1k": 10.17227240339381,
+          "noise_per_1k": 75.21525279303766,
+          "noise_per_real": 7.381516587677726
+        },
+        "at_precision_80": {
+          "reachable": 0.0,
+          "recall": null,
+          "alerts_per_1k": null
+        }
+      },
       "vs_baseline": {
         "against": "answer_wrong_alone",
         "gain": -0.004077857424389931,
@@ -199,6 +349,36 @@
       "jev_usd_per_extra_failure": 0.017821249313062112,
       "input_tokens_per_run": 7916.368865030675,
       "roc_auc": 0.7320264741275572,
+      "alerting": {
+        "failure_rate": 0.05,
+        "precision": 0.08548023512718485,
+        "precision_ci95": [
+          0.06475247839097063,
+          0.10464191811694003
+        ],
+        "recall": 0.7038163777059268,
+        "alerts_per_1k": 414.8307628605534,
+        "real_per_1k": 35.223302342167074,
+        "noise_per_1k": 379.6074605183863,
+        "noise_per_real": 10.748296880602366,
+        "alert_tier": {
+          "precision": 0.229793923427664,
+          "precision_ci95": [
+            0.1139448051948052,
+            0.38004807692307685
+          ],
+          "recall": 0.20160861018289328,
+          "alerts_per_1k": 44.694127741353086,
+          "real_per_1k": 10.09041301028313,
+          "noise_per_1k": 34.60371473106996,
+          "noise_per_real": 3.41375
+        },
+        "at_precision_80": {
+          "reachable": 0.14,
+          "recall": 0.15817901278619506,
+          "alerts_per_1k": 8.913610527627993
+        }
+      },
       "vs_baseline": {
         "against": "answer_wrong_alone",
         "gain": 0.1687674847576362,
@@ -234,6 +414,36 @@
       "jev_usd_per_extra_failure": 0.006228560626313767,
       "input_tokens_per_run": 3405.515,
       "roc_auc": 0.8656102717828018,
+      "alerting": {
+        "failure_rate": 0.05,
+        "precision": 0.12309591620117308,
+        "precision_ci95": [
+          0.08926898734177215,
+          0.17273291925465836
+        ],
+        "recall": 0.9016569100833807,
+        "alerts_per_1k": 373.5064857341666,
+        "real_per_1k": 45.139691654088935,
+        "noise_per_1k": 328.3667940800775,
+        "noise_per_real": 7.260185185185185,
+        "alert_tier": {
+          "precision": 0.3672085489994966,
+          "precision_ci95": [
+            0.2,
+            0.6190909090909088
+          ],
+          "recall": 0.4892337237925473,
+          "alerts_per_1k": 69.38929170860155,
+          "real_per_1k": 24.481090803099683,
+          "noise_per_1k": 44.90820090550184,
+          "noise_per_real": 1.8068376068376069
+        },
+        "at_precision_80": {
+          "reachable": 0.01,
+          "recall": 0.5454545454545454,
+          "alerts_per_1k": 31.67420814479638
+        }
+      },
       "vs_baseline": {
         "against": "jev_alone",
         "gain": 0.043388075160133974,
@@ -269,6 +479,36 @@
       "jev_usd_per_extra_failure": 0.035090580401672344,
       "input_tokens_per_run": 3288.9080808080807,
       "roc_auc": 0.6059589479143577,
+      "alerting": {
+        "failure_rate": 0.05,
+        "precision": 0.07685979509574407,
+        "precision_ci95": [
+          0.062348790322580644,
+          0.09655388471177942
+        ],
+        "recall": 0.5157593038479251,
+        "alerts_per_1k": 336.6620452960605,
+        "real_per_1k": 25.782797255362794,
+        "noise_per_1k": 310.8792480406978,
+        "noise_per_real": 12.059631595379331,
+        "alert_tier": {
+          "precision": 0.11666485380960229,
+          "precision_ci95": [
+            0.048290473407364115,
+            0.20177966101694914
+          ],
+          "recall": 0.11934973437551287,
+          "alerts_per_1k": 51.58135943510501,
+          "real_per_1k": 5.967241057331903,
+          "noise_per_1k": 45.6141183777731,
+          "noise_per_real": 7.623149394347241
+        },
+        "at_precision_80": {
+          "reachable": 0.0,
+          "recall": null,
+          "alerts_per_1k": null
+        }
+      },
       "vs_baseline": {
         "against": "jev_alone",
         "gain": -0.04101971999789069,
@@ -304,6 +544,36 @@
       "jev_usd_per_extra_failure": 0.012999606719571774,
       "input_tokens_per_run": 3125.1303680981596,
       "roc_auc": 0.6765691937424789,
+      "alerting": {
+        "failure_rate": 0.05,
+        "precision": 0.10040374022295911,
+        "precision_ci95": [
+          0.07272840428180234,
+          0.13677851803704905
+        ],
+        "recall": 0.5348894566687021,
+        "alerts_per_1k": 269.07611520358614,
+        "real_per_1k": 26.76743767058501,
+        "noise_per_1k": 242.30867753300106,
+        "noise_per_real": 9.041076487252125,
+        "alert_tier": {
+          "precision": 0.17826231786762695,
+          "precision_ci95": [
+            0.041666666666666664,
+            0.36442105263157887
+          ],
+          "recall": 0.11765000176508962,
+          "alerts_per_1k": 33.048049256571666,
+          "real_per_1k": 5.885528586288854,
+          "noise_per_1k": 27.162520670282817,
+          "noise_per_real": 4.5918803418803416
+        },
+        "at_precision_80": {
+          "reachable": 0.01,
+          "recall": 0.1282051282051282,
+          "alerts_per_1k": 7.731958762886598
+        }
+      },
       "vs_baseline": {
         "against": "jev_alone",
         "gain": -0.0024805041127745385,
@@ -339,6 +609,36 @@
       "jev_usd_per_extra_failure": 0.02022622511923689,
       "input_tokens_per_run": 3411.1689189189187,
       "roc_auc": 0.5696172248803828,
+      "alerting": {
+        "failure_rate": 0.05,
+        "precision": 0.06834650422905866,
+        "precision_ci95": [
+          0.03172883064516129,
+          0.10833333333333328
+        ],
+        "recall": 0.91,
+        "alerts_per_1k": 689.8807339184741,
+        "real_per_1k": 46.30624568225039,
+        "noise_per_1k": 643.5744882362239,
+        "noise_per_real": 14.116022099447514,
+        "alert_tier": {
+          "precision": 0.12382583670199768,
+          "precision_ci95": [
+            0.0,
+            0.25
+          ],
+          "recall": 0.7883333333333333,
+          "alerts_per_1k": 334.8885191621422,
+          "real_per_1k": 40.00187958726638,
+          "noise_per_1k": 294.88663957487574,
+          "noise_per_real": 7.467948717948718
+        },
+        "at_precision_80": {
+          "reachable": 0.0,
+          "recall": null,
+          "alerts_per_1k": null
+        }
+      },
       "vs_baseline": {
         "against": "jev_alone",
         "gain": -0.07,
@@ -374,6 +674,36 @@
       "jev_usd_per_extra_failure": 0.07540018435794996,
       "input_tokens_per_run": 8514.576262626262,
       "roc_auc": 0.62842750339131,
+      "alerting": {
+        "failure_rate": 0.05,
+        "precision": 0.07106109967415082,
+        "precision_ci95": [
+          0.05684324587725372,
+          0.08313640132669983
+        ],
+        "recall": 0.7205611683139627,
+        "alerts_per_1k": 508.3572198656306,
+        "real_per_1k": 36.02210424480136,
+        "noise_per_1k": 472.33511562082924,
+        "noise_per_real": 13.109895018985927,
+        "alert_tier": {
+          "precision": 0.12053134984273792,
+          "precision_ci95": [
+            0.0656070549630845,
+            0.175962315619317
+          ],
+          "recall": 0.20345667208573956,
+          "alerts_per_1k": 85.38752519643147,
+          "real_per_1k": 10.17227240339381,
+          "noise_per_1k": 75.21525279303766,
+          "noise_per_real": 7.381516587677726
+        },
+        "at_precision_80": {
+          "reachable": 0.0,
+          "recall": null,
+          "alerts_per_1k": null
+        }
+      },
       "vs_baseline": {
         "against": "jev_alone",
         "gain": -0.035185568566948024,
@@ -409,6 +739,36 @@
       "jev_usd_per_extra_failure": 0.020769995030602565,
       "input_tokens_per_run": 7916.368865030675,
       "roc_auc": 0.6973044524669073,
+      "alerting": {
+        "failure_rate": 0.05,
+        "precision": 0.08548023512718485,
+        "precision_ci95": [
+          0.06475247839097063,
+          0.10464191811694003
+        ],
+        "recall": 0.7038163777059268,
+        "alerts_per_1k": 414.8307628605534,
+        "real_per_1k": 35.223302342167074,
+        "noise_per_1k": 379.6074605183863,
+        "noise_per_real": 10.748296880602366,
+        "alert_tier": {
+          "precision": 0.229793923427664,
+          "precision_ci95": [
+            0.1139448051948052,
+            0.38004807692307685
+          ],
+          "recall": 0.20160861018289328,
+          "alerts_per_1k": 44.694127741353086,
+          "real_per_1k": 10.09041301028313,
+          "noise_per_1k": 34.60371473106996,
+          "noise_per_real": 3.41375
+        },
+        "at_precision_80": {
+          "reachable": 0.34,
+          "recall": 0.15836595786404536,
+          "alerts_per_1k": 8.369031218252747
+        }
+      },
       "vs_baseline": {
         "against": "jev_alone",
         "gain": -0.05297464960394119,
